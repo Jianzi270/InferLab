@@ -1,6 +1,7 @@
 # Local models and experiment data
 *.gguf
 /results/
+/.tools/
 *.sqlite
 *.sqlite3
 *.sqlite*-wal
