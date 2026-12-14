@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+from concurrent.futures import CancelledError
 from datetime import datetime
 from pathlib import Path
 
@@ -16,15 +18,23 @@ from .runtime import environment, execute, now
 def save(folder, manifest):
     temp = folder / "experiment.json.tmp"
     temp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-    temp.replace(folder / "experiment.json")
+    # A Windows history reader can briefly hold the previous manifest open.
+    for attempt in range(4):
+        try:
+            temp.replace(folder / "experiment.json")
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 3:
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 
-def run_once(folder, manifest, name, kind, argv, threads=None, sample=None):
+def run_once(folder, manifest, name, kind, argv, threads=None, sample=None, cancel=None):
     run = dict(id=name, kind=kind, argv=argv, threads=threads, sample=sample, status="running")
     manifest["runs"].append(run)
     save(folder, manifest)
     try:
-        execute(folder, run)
+        execute(folder, run, cancel)
         raw = (folder / run["stdout"]).read_bytes()
         if kind == "probe":
             stderr = (folder / run["stderr"]).read_bytes()
@@ -35,7 +45,7 @@ def run_once(folder, manifest, name, kind, argv, threads=None, sample=None):
                 raise ValueError("测试过程中后端、批参数或模型信息发生变化")
         run["status"] = "completed"
         return result
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, CancelledError):
         run["status"] = "cancelled"
         raise
     except Exception as exc:
@@ -45,7 +55,7 @@ def run_once(folder, manifest, name, kind, argv, threads=None, sample=None):
         save(folder, manifest)
 
 
-def experiment(bench, model, threads, repeats, output):
+def experiment(bench, model, threads, repeats, output, *, cancel=None, progress=None):
     bench, model = bench.resolve(), model.resolve()
     if not bench.is_file() or not os.access(bench, os.X_OK):
         raise ValueError(f"找不到可执行的 llama-bench 文件 {bench}")
@@ -56,7 +66,7 @@ def experiment(bench, model, threads, repeats, output):
     folder = output / datetime.now().strftime("E001-%Y%m%d-%H%M%S-%f")
     (folder / "raw").mkdir(parents=True)
     print(f"实验目录 {folder.resolve()}", flush=True)
-    manifest = dict(experiment="E001", schema=1, started=now(), status="running",
+    manifest = dict(experiment="E001", schema=1, started=now(), status="running", owner_pid=os.getpid(),
                     environment=environment(), threads=threads, repeats=repeats,
                     model=dict(path=str(model), bytes=stat.st_size, mtime_ns=stat.st_mtime_ns),
                     runs=[])
@@ -64,22 +74,30 @@ def experiment(bench, model, threads, repeats, output):
     if available and available < stat.st_size:
         print("注意：当前可用内存小于模型文件，换页可能影响测速。", file=sys.stderr)
     try:
-        help_text = run_once(folder, manifest, "help", "probe", [str(bench), "--help"])
+        done = 0
+        if progress:
+            progress(folder.name, None, done)
+        help_text = run_once(folder, manifest, "help", "probe", [str(bench), "--help"], None, None, cancel)
         args = [str(bench), *benchmark_args(help_text, model)]
         # Builds advertising --no-warmup warm up both phases by default.
         builtin = "--no-warmup" in help_text
         manifest["warmup"] = "backend" if builtin else "separate"
         for count in threads:
+            if progress:
+                progress(folder.name, count, done)
             cmd = [*args, "-t", str(count)]
             if not builtin:
                 print(f"{count} 线程预热", flush=True)
-                run_once(folder, manifest, f"t{count}-warmup", "warmup", cmd, count)
+                run_once(folder, manifest, f"t{count}-warmup", "warmup", cmd, count, None, cancel)
             for i in range(1, repeats + 1):
                 print(f"{count} 线程 {i}/{repeats}", flush=True)
-                rates = run_once(folder, manifest, f"t{count}-s{i}", "sample", cmd, count, i)
+                rates = run_once(folder, manifest, f"t{count}-s{i}", "sample", cmd, count, i, cancel)
+                done += 1
+                if progress:
+                    progress(folder.name, count, done)
                 print(f"  输入 {rates['prefill']:.2f}，生成 {rates['decode']:.2f} tokens/s", flush=True)
         manifest["status"] = "completed"
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, CancelledError):
         manifest["status"] = "cancelled"
         raise
     except Exception as exc:

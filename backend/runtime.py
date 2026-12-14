@@ -4,6 +4,7 @@ import os
 import platform
 import subprocess
 import time
+from concurrent.futures import CancelledError
 from datetime import datetime
 from pathlib import Path
 
@@ -64,24 +65,33 @@ def environment() -> dict:
     }
 
 
-def monitor(proc, record):
-    if not psutil:
-        proc.wait()
-        return
-    try:
-        target = psutil.Process(proc.pid)
-        while proc.poll() is None:
-            rss = target.memory_info().rss
-            record["peak_rss_bytes"] = max(record["peak_rss_bytes"] or 0, rss)
-            time.sleep(INTERVAL_MS / 1000)
-    except psutil.Error as exc:
-        record["rss_note"] = str(exc)
-        proc.wait()
-    if record["peak_rss_bytes"] is None:
+def monitor(proc, record, cancel=None):
+    probe = record["id"] == "help"
+    deadline = time.monotonic() + 20 if probe else None
+    sample = psutil is not None and not probe
+    target = None
+    while proc.poll() is None:
+        if cancel is not None and cancel.is_set():
+            raise CancelledError
+        if deadline is not None and time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(proc.args, 20)
+        if sample:
+            try:
+                target = target or psutil.Process(proc.pid)
+                rss = target.memory_info().rss
+                record["peak_rss_bytes"] = max(record["peak_rss_bytes"] or 0, rss)
+            except psutil.Error as exc:
+                record["rss_note"] = str(exc)
+                sample = False
+        try:
+            proc.wait(timeout=INTERVAL_MS / 1000)
+        except subprocess.TimeoutExpired:
+            continue
+    if not probe and psutil and record["peak_rss_bytes"] is None:
         record.setdefault("rss_note", "进程在首次采样前退出")
 
 
-def execute(folder: Path, record: dict) -> None:
+def execute(folder: Path, record: dict, cancel=None) -> None:
     """Stream directly to disk so cancellation and nonzero exits retain logs."""
     name = record["id"]
     record.update(started=now(), exit_code=None, peak_rss_bytes=None,
@@ -89,10 +99,12 @@ def execute(folder: Path, record: dict) -> None:
     proc = None
     try:
         with (folder / record["stdout"]).open("wb") as out, (folder / record["stderr"]).open("wb") as err:
+            if cancel is not None and cancel.is_set():
+                raise CancelledError
             proc = subprocess.Popen(record["argv"], stdin=subprocess.DEVNULL, stdout=out, stderr=err)
             try:
-                if name == "help":
-                    proc.wait(timeout=20)
+                if cancel is not None:
+                    monitor(proc, record, cancel)
                 else:
                     monitor(proc, record)
             finally:
