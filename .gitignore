@@ -1,0 +1,25 @@
+# Local models and experiment data
+*.gguf
+/results/
+*.sqlite
+*.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Frontend
+node_modules/
+dist/
+
+# Local settings
+.env
+.env.*
+!.env.example
+Thumbs.db
+.DS_Store
