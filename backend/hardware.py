@@ -24,6 +24,19 @@ _SMBIOS_MEM_TYPE = {
     34: "DDR5",
     35: "LPDDR5",
 }
+_MEMORY_TYPE_NAMES = frozenset(_SMBIOS_MEM_TYPE.values())
+_MEMORY_SIZE_UNITS = {"KB": 2**10, "MB": 2**20, "GB": 2**30, "TB": 2**40}
+_LSPCI_GPU_CLASSES = ("VGA compatible controller", "3D controller", "Display controller")
+_LSPCI_GPU_PATTERN = re.compile(
+    r"^(?:\S+\s+)?(?:" + "|".join(map(re.escape, _LSPCI_GPU_CLASSES)) +
+    r")(?:\s*\[[0-9a-fA-F]{4}\])?\s*:\s*(.+)$",
+    re.IGNORECASE,
+)
+
+
+def _is_windows() -> bool:
+    """True on Windows; both checks agree on real systems and keep Linux mocks working."""
+    return os.name == "nt" and platform.system() == "Windows"
 
 
 class _AdapterDesc(ct.Structure):
@@ -50,7 +63,7 @@ def _adapter_info(desc):
 
 def _dxgi():
     """Enumerate all hardware adapters, including those without a display."""
-    if os.name != "nt":
+    if not _is_windows():
         return []
 
     factory = ct.c_void_p()
@@ -100,6 +113,39 @@ def _nvidia():
     return devices
 
 
+def _parse_lspci_gpus(text) -> list[dict]:
+    """Extract VGA/3D/display controllers from plain ``lspci`` output."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    if not isinstance(text, str):
+        return []
+    gpus = []
+    for raw_line in text.splitlines():
+        match = _LSPCI_GPU_PATTERN.match(raw_line.strip())
+        if not match:
+            continue
+        # PCI revisions such as "(rev a1)" are noise for a device display name.
+        name = re.sub(r"\s*\(rev [0-9a-fA-F]+\)\s*$", "", match.group(1)).strip()
+        if name:
+            gpus.append({"name": name, "vram_bytes": None, "source": "lspci"})
+    return gpus
+
+
+def _lspci() -> list[dict]:
+    """Linux fallback for AMD/Intel GPUs when neither DXGI nor nvidia-smi answered."""
+    if _is_windows():
+        return []
+    try:
+        raw = subprocess.check_output(
+            ["lspci"], stderr=subprocess.DEVNULL, timeout=3,
+            encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return _parse_lspci_gpus(raw)
+
+
 def _gpus():
     try:
         adapters = _dxgi()
@@ -113,9 +159,14 @@ def _gpus():
     try:
         driver = _nvidia()
     except (OSError, subprocess.SubprocessError):
-        return adapters
+        driver = []
     if not adapters:
-        return driver
+        if driver:
+            return driver
+        # Neither DXGI nor nvidia-smi answered; lspci still sees AMD/Intel cards.
+        return _lspci()
+    if not driver:
+        return adapters
     for gpu in adapters:
         matches = [d for d in driver if d["name"].casefold() == gpu["name"].casefold()]
         sizes = {d["vram_bytes"] for d in matches}
@@ -124,10 +175,115 @@ def _gpus():
     return adapters
 
 
-def _memory_modules() -> list[dict]:
-    """Query physical DRAM DIMM speed, type, and width via Windows CIM (no serials)."""
-    if os.name != "nt":
+def _memory_capacity_bytes(value: str) -> int | None:
+    """Parse a dmidecode ``Size`` value: "16 GB", "16384 MB", "No Module Installed"."""
+    match = re.match(r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b", (value or "").strip(), re.IGNORECASE)
+    if not match:
+        return None
+    size = round(float(match.group(1)) * _MEMORY_SIZE_UNITS[match.group(2).upper()])
+    return int(size) if size > 0 else None
+
+
+def _memory_speed_mts(value: str) -> int | None:
+    """Parse a dmidecode speed value such as "4800 MT/s"; "Unknown" yields None."""
+    match = re.search(r"(\d+)\s*(?:MT/s|MHz)", value or "", re.IGNORECASE)
+    if not match:
+        return None
+    speed = int(match.group(1))
+    return speed if 0 < speed < 65535 else None
+
+
+def _memory_data_width_bits(value: str) -> int | None:
+    """Parse a dmidecode ``Data Width`` value such as "64 bits"."""
+    match = re.search(r"(\d+)\s*bits?\b", value or "", re.IGNORECASE)
+    if not match:
+        return None
+    width = int(match.group(1))
+    return width if width in (8, 16, 32, 64, 128) else None
+
+
+def _memory_type_name(value: str) -> str | None:
+    """Normalize a dmidecode ``Type`` value; unknown/other types yield None."""
+    parts = (value or "").split()
+    if not parts:
+        return None
+    name = parts[0].upper()
+    return name if name in _MEMORY_TYPE_NAMES else None
+
+
+def _dmidecode_module(fields: dict[str, str]) -> dict | None:
+    capacity = _memory_capacity_bytes(fields.get("size", ""))
+    if not capacity:
+        return None  # "No Module Installed", "0 MB", or an unreadable size
+    speed = (
+        _memory_speed_mts(fields.get("configured memory speed", ""))
+        or _memory_speed_mts(fields.get("configured clock speed", ""))
+        or _memory_speed_mts(fields.get("speed", ""))
+    )
+    return {
+        "manufacturer": (fields.get("manufacturer") or "").strip() or None,
+        "capacity_bytes": capacity,
+        "speed_mts": speed,
+        "type": _memory_type_name(fields.get("type", "")),
+        "data_width_bits": _memory_data_width_bits(fields.get("data width", "")),
+        "locator": (fields.get("locator") or "").strip() or None,
+    }
+
+
+def _parse_dmidecode_memory(text) -> list[dict]:
+    """Parse type-17 ``Memory Device`` records from ``dmidecode -t memory`` output."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    if not isinstance(text, str):
         return []
+    modules = []
+    fields = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("Handle "):
+            if fields is not None:
+                module = _dmidecode_module(fields)
+                if module:
+                    modules.append(module)
+                fields = None
+            continue
+        if line == "Memory Device":
+            if fields is not None:
+                module = _dmidecode_module(fields)
+                if module:
+                    modules.append(module)
+            fields = {}
+            continue
+        if fields is None or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        fields[key.strip().lower()] = value.strip()
+    if fields is not None:
+        module = _dmidecode_module(fields)
+        if module:
+            modules.append(module)
+    return modules
+
+
+def _linux_memory_modules() -> list[dict]:
+    """Read DIMM inventory from dmidecode. Requires root; silently returns [] otherwise."""
+    try:
+        raw = subprocess.check_output(
+            ["dmidecode", "-t", "memory"],
+            stderr=subprocess.DEVNULL, timeout=5, encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return _parse_dmidecode_memory(raw)
+
+
+def _memory_modules() -> list[dict]:
+    """Query physical DRAM DIMM speed, type, and width (Windows CIM, Linux dmidecode)."""
+    if not _is_windows():
+        return _linux_memory_modules()
     ps = (
         "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
         "Get-CimInstance Win32_PhysicalMemory | "

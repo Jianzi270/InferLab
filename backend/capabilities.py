@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -10,6 +11,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _is_windows() -> bool:
+    """True on Windows; both checks agree on real systems and keep Linux mocks working."""
+    return os.name == "nt" and platform.system() == "Windows"
 
 
 def probe_binary(root: Path = ROOT) -> Path | None:
@@ -171,10 +177,13 @@ def inspect_bench_capabilities(bench: Path | None, root: Path = ROOT, gpus: list
     if discrete and not result["gpu_offload_supported"]:
         g = discrete[0]
         vram_gib = g["vram_bytes"] / 2**30
+        windows = _is_windows()
+        package_os = "Windows" if windows else "Linux"
+        bench_name = "llama-bench.exe" if windows else "llama-bench"
         result["gpu_hint"] = (
             f"检测到独立显卡 {g['name']}（{vram_gib:.1f} GiB 显存），当前 llama-bench 为 CPU 版。"
-            "如需测试 GPU 卸载（-ngl），将 llama.cpp 的 Windows CUDA 或 Vulkan 发布包解压到 .tools/ "
-            "并通过 INFERLAB_BENCH 指向对应 llama-bench.exe 后重启即可自动解锁。"
+            f"如需测试 GPU 卸载（-ngl），将 llama.cpp 的 {package_os} CUDA 或 Vulkan 发布包解压到 .tools/ "
+            f"并通过 INFERLAB_BENCH 指向对应 {bench_name} 后重启即可自动解锁。"
         )
     elif result["gpu_offload_supported"]:
         result["gpu_hint"] = (

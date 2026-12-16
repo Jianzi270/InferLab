@@ -41,9 +41,10 @@ class HardwareTests(unittest.TestCase):
             self.assertEqual([g["vram_bytes"] for g in hw._gpus()], [None, 16 * 2**30])
 
     def test_environment_still_works_without_graphics_tools(self):
-        with patch.object(hw, "environment", return_value={"cpu": "CPU"}), patch.object(
-            hw, "_dxgi", return_value=[]
-        ), patch.object(hw, "_nvidia", side_effect=subprocess.TimeoutExpired("nvidia-smi", 3)):
+        with patch.object(hw, "environment", return_value={"cpu": "CPU"}), \
+             patch.object(hw, "_dxgi", return_value=[]), \
+             patch.object(hw, "_nvidia", side_effect=subprocess.TimeoutExpired("nvidia-smi", 3)), \
+             patch.object(hw, "_lspci", return_value=[]):
             actual = hw.snapshot()
         self.assertEqual(actual["cpu"], "CPU")
         self.assertEqual(actual["gpus"], [])

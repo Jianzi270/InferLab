@@ -2,6 +2,7 @@
 
 import os
 import platform
+import re
 import subprocess
 import time
 from concurrent.futures import CancelledError
@@ -14,14 +15,51 @@ except ImportError:
     psutil = None
 
 INTERVAL_MS = 100
+_NUMERIC_ID = re.compile(r"^(?:\d+|0[xX][0-9a-fA-F]+)$")
 
 
 def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
+def _is_windows() -> bool:
+    """True on Windows; both checks agree on real systems and keep Linux mocks working."""
+    return os.name == "nt" and platform.system() == "Windows"
+
+
+def _parse_cpuinfo(text: str) -> str | None:
+    """Extract a human CPU model from /proc/cpuinfo.
+
+    x86 kernels report ``model name`` (plus a numeric ``model`` ID); ARM kernels
+    report ``Model`` (board) and/or ``Hardware`` (SoC), which describe the machine
+    better than a generic "ARMv7 Processor ..." model name.
+    """
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        key = key.strip().lower()
+        value = value.strip()
+        if key and value and key not in fields:
+            fields[key] = value
+
+    model = fields.get("model")
+    if model and _NUMERIC_ID.match(model):
+        model = None  # x86 "model : 158" is a numeric family ID, not a name
+    return model or fields.get("hardware") or fields.get("model name") or None
+
+
+def _linux_cpu_name(path: str = "/proc/cpuinfo") -> str | None:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            return _parse_cpuinfo(stream.read())
+    except OSError:
+        return None
+
+
 def cpu_name():
-    if os.name == "nt":
+    if _is_windows():
         import winreg
 
         try:
@@ -29,6 +67,10 @@ def cpu_name():
                 return winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
         except OSError:
             pass
+    else:
+        name = _linux_cpu_name()
+        if name:
+            return name
     return platform.processor() or None
 
 

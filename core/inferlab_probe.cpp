@@ -3,7 +3,8 @@
  *
  * Self-contained C++17 microbenchmark for Phase 2 Profiler:
  *   --info       CPUID SIMD flags (OS XSAVE verified), exact cache hierarchy,
- *                hybrid core topology (P-core / E-core), base frequency.
+ *                hybrid core topology (P-core / E-core on Windows; Linux
+ *                reports sysfs package/core/cache topology), base frequency.
  *   --bandwidth  Multi-threaded STREAM-style Read / Copy / Triad DRAM bandwidth
  *                (decimal GB/s = 1e9 bytes/s to match DDR transfer specs).
  *   --cache      Working-set sweep (8 KiB .. 128 MiB) measuring sequential read
@@ -46,6 +47,13 @@
 #else
 #include <cpuid.h>
 #include <stdlib.h>
+#if defined(__linux__)
+#include <cctype>
+#include <dirent.h>
+#include <set>
+#include <unistd.h>
+#include <utility>
+#endif
 #endif
 
 namespace {
@@ -237,7 +245,7 @@ SimdInfo detect_simd() {
 }
 
 // ---------------------------------------------------------------------------
-// Cache Hierarchy & Hybrid Core Topology (Windows WinAPI)
+// Cache Hierarchy & Hybrid Core Topology (Windows WinAPI / Linux sysfs)
 // ---------------------------------------------------------------------------
 
 struct CacheGroup {
@@ -266,6 +274,209 @@ struct TopologyInfo {
     DWORD_PTR cache_cpu_mask = 0;
 #endif
 };
+
+#if defined(__linux__)
+// ---------------------------------------------------------------------------
+// Linux topology discovery via /sys/devices/system/cpu
+// ---------------------------------------------------------------------------
+
+// Read a small sysfs attribute as trimmed text. Returns false when the file
+// cannot be opened; an empty file yields true with an empty string.
+bool read_sysfs_text(const std::string& path, std::string& out) {
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    out.clear();
+    char buf[256];
+    size_t n = 0;
+    while (out.size() < 4096 && (n = std::fread(buf, 1, sizeof(buf), fp)) > 0) {
+        out.append(buf, n);
+    }
+    std::fclose(fp);
+    size_t begin = out.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) {
+        out.clear();
+        return true;
+    }
+    size_t end = out.find_last_not_of(" \t\r\n");
+    out = out.substr(begin, end - begin + 1);
+    return true;
+}
+
+bool parse_sysfs_int(const std::string& text, int& out) {
+    if (text.empty()) return false;
+    int value = 0;
+    auto res = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (res.ec != std::errc{} || res.ptr != text.data() + text.size()) return false;
+    out = value;
+    return true;
+}
+
+// sysfs cache size attributes use suffixes such as "48K", "1280K", "18M", "2G".
+bool parse_cache_size_bytes(const std::string& text, uint64_t& out) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || !(value > 0.0) || value > 1e15) return false;
+    while (*end == ' ' || *end == '\t') ++end;
+    uint64_t multiplier = 1;
+    switch (*end) {
+        case 'K': case 'k': multiplier = 1024ULL; break;
+        case 'M': case 'm': multiplier = 1024ULL * 1024ULL; break;
+        case 'G': case 'g': multiplier = 1024ULL * 1024ULL * 1024ULL; break;
+        case '\0': break;
+        default: return false;
+    }
+    double bytes = value * static_cast<double>(multiplier);
+    if (!(bytes >= 1.0) || bytes > 1e15) return false;
+    out = static_cast<uint64_t>(bytes + 0.5);
+    return true;
+}
+
+// sysfs reports Data / Instruction / Unified; normalize to the same lowercase
+// vocabulary ("data", "instruction", "unified") as the Windows branch.
+std::string map_cache_type(const std::string& raw) {
+    std::string lower;
+    lower.reserve(raw.size());
+    for (char ch : raw) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    if (lower.empty()) return "unified";
+    return lower;
+}
+
+// Enumerate online CPUs by scanning cpu[0-9]+ under /sys/devices/system/cpu.
+// CPUs without an `online` attribute (typically CPU 0) are treated as online.
+std::vector<int> enumerate_linux_online_cpus() {
+    std::vector<int> cpus;
+    DIR* dir = opendir("/sys/devices/system/cpu");
+    if (!dir) return cpus;
+    const std::string root = "/sys/devices/system/cpu/";
+    while (struct dirent* ent = readdir(dir)) {
+        const char* name = ent->d_name;
+        if (std::strncmp(name, "cpu", 3) != 0) continue;
+        const char* digits = name + 3;
+        if (*digits < '0' || *digits > '9') continue;
+        char* end = nullptr;
+        long id = std::strtol(digits, &end, 10);
+        if (end == digits || *end != '\0' || id < 0 || id > 1000000) continue;
+        std::string online;
+        if (read_sysfs_text(root + name + "/online", online) && !online.empty() && online != "1") {
+            continue;  // explicitly offline
+        }
+        cpus.push_back(static_cast<int>(id));
+    }
+    closedir(dir);
+    std::sort(cpus.begin(), cpus.end());
+    return cpus;
+}
+
+TopologyInfo detect_topology_linux() {
+    TopologyInfo topo;
+    const std::string root = "/sys/devices/system/cpu/";
+    std::vector<int> cpus = enumerate_linux_online_cpus();
+
+    if (cpus.empty()) {
+        // sysfs is unavailable (e.g. restricted container): fall back to sysconf.
+        long online = sysconf(_SC_NPROCESSORS_ONLN);
+        if (online > 0) topo.logical_threads = static_cast<int>(online);
+        // Without sysfs topology we cannot see SMT siblings; assume 1 thread/core.
+        topo.physical_cores = topo.logical_threads;
+        return topo;
+    }
+    topo.logical_threads = static_cast<int>(cpus.size());
+
+    struct CacheKey {
+        int level;
+        std::string type;
+        uint64_t size_bytes;
+        int line_size;
+        int associativity;
+        bool operator<(const CacheKey& o) const {
+            if (level != o.level) return level < o.level;
+            if (type != o.type) return type < o.type;
+            if (size_bytes != o.size_bytes) return size_bytes > o.size_bytes;
+            if (line_size != o.line_size) return line_size < o.line_size;
+            return associativity < o.associativity;
+        }
+    };
+    struct CacheAccum {
+        CacheGroup group;
+        std::set<std::string> shared_lists;
+    };
+    std::map<CacheKey, CacheAccum> grouped;
+    std::set<std::pair<int, int>> cores;  // unique (physical_package_id, core_id)
+    int unknown_topology_cpus = 0;
+
+    for (int cpu : cpus) {
+        const std::string base = root + "cpu" + std::to_string(cpu);
+        std::string text;
+        int package_id = -1;
+        if (read_sysfs_text(base + "/topology/physical_package_id", text)) {
+            parse_sysfs_int(text, package_id);
+        }
+        int core_id = 0;
+        if (read_sysfs_text(base + "/topology/core_id", text) && parse_sysfs_int(text, core_id)) {
+            cores.insert(std::make_pair(package_id, core_id));
+        } else {
+            // No topology attributes: count this logical CPU as its own core.
+            ++unknown_topology_cpus;
+        }
+
+        const std::string cache_dir = base + "/cache";
+        DIR* cdir = opendir(cache_dir.c_str());
+        if (!cdir) continue;
+        while (struct dirent* ent = readdir(cdir)) {
+            const char* name = ent->d_name;
+            if (std::strncmp(name, "index", 5) != 0) continue;
+            const char* digits = name + 5;
+            if (*digits < '0' || *digits > '9') continue;
+            const std::string idx = cache_dir + "/" + name;
+            int level = 0;
+            if (!read_sysfs_text(idx + "/level", text) || !parse_sysfs_int(text, level) || level <= 0) continue;
+            std::string raw_type;
+            if (!read_sysfs_text(idx + "/type", raw_type) || raw_type.empty()) continue;
+            uint64_t size_bytes = 0;
+            if (!read_sysfs_text(idx + "/size", text) || !parse_cache_size_bytes(text, size_bytes)) continue;
+            int line_size = 0;
+            if (!(read_sysfs_text(idx + "/coherency_line_size", text) &&
+                  parse_sysfs_int(text, line_size) && line_size > 0)) {
+                line_size = 0;
+            }
+            int associativity = -1;
+            if (!(read_sysfs_text(idx + "/ways_of_associativity", text) &&
+                  parse_sysfs_int(text, associativity) && associativity > 0)) {
+                associativity = -1;  // unknown, same convention as Windows' 0xFF sentinel
+            }
+            std::string shared;
+            if (!read_sysfs_text(idx + "/shared_cpu_list", shared) || shared.empty()) {
+                shared = "cpu" + std::to_string(cpu);
+            }
+            CacheKey key{level, map_cache_type(raw_type), size_bytes, line_size, associativity};
+            auto& acc = grouped[key];
+            acc.group.level = key.level;
+            acc.group.type = key.type;
+            acc.group.size_bytes = key.size_bytes;
+            acc.group.line_size = key.line_size;
+            acc.group.associativity = key.associativity;
+            acc.shared_lists.insert(shared);
+        }
+        closedir(cdir);
+    }
+
+    topo.physical_cores = static_cast<int>(cores.size()) + unknown_topology_cpus;
+    topo.caches.reserve(grouped.size());
+    for (const auto& kv : grouped) {
+        CacheGroup group = kv.second.group;
+        // Every CPU sharing a cache reports the same shared_cpu_list, so the
+        // unique list count is the number of physical cache instances.
+        group.instances = static_cast<int>(kv.second.shared_lists.size());
+        topo.caches.push_back(std::move(group));
+    }
+    // hybrid stays false and core_classes stays empty: Linux sysfs exposes no
+    // portable P-core / E-core classification, so none is fabricated here.
+    return topo;
+}
+#endif  // __linux__
 
 TopologyInfo detect_topology() {
     TopologyInfo topo;
@@ -370,6 +581,8 @@ TopologyInfo detect_topology() {
             }
         }
     }
+#elif defined(__linux__)
+    topo = detect_topology_linux();
 #endif
     return topo;
 }
