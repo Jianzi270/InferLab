@@ -5,7 +5,7 @@
 ## 快速开始
 
 - **Windows 桌面界面**：双击 [Start-InferLab.cmd](Start-InferLab.cmd)（默认 `http://127.0.0.1:8765/`），自动检测 CPU、GPU、内存、显存与 `llama-bench`（CPU / Vulkan / CUDA）。
-- **Linux / 无桌面服务器**：使用 `./inferlab.sh` 执行命令行工具链，或运行 `python3 -m backend.server --port 8765`。
+- **Linux / 无桌面服务器**：使用 `./inferlab.sh` 执行命令行工具链，或运行 `python3 -m backend.server --port 8765`。一键适配不同服务器的支持范围与步骤见 [docs/server-adaptation.md](docs/server-adaptation.md)。
 
 ## 核心模块
 
