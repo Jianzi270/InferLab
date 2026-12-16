@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ChevronRight, Download, FileChartColumn, RotateCcw, Search, TriangleAlert } from 'lucide-react'
+import { Activity, ChevronRight, Download, FileChartColumn, RotateCcw, Search, TriangleAlert } from 'lucide-react'
 import {
   api,
   best,
@@ -14,6 +14,7 @@ import {
   type Detail,
 } from './api'
 import { Performance } from './Charts'
+import { PublishButton } from './Leaderboard'
 
 export function History({
   items,
@@ -99,7 +100,15 @@ export function History({
   )
 }
 
-export function Report({ id, rerun }: { id: string; rerun: (e: Experiment) => void }) {
+export function Report({
+  id,
+  rerun,
+  analyze,
+}: {
+  id: string
+  rerun: (e: Experiment) => void
+  analyze?: () => void
+}) {
   const [e, set] = useState<Detail>()
   const [tab, setTab] = useState('汇总')
   const [error, setError] = useState('')
@@ -138,6 +147,13 @@ export function Report({ id, rerun }: { id: string; rerun: (e: Experiment) => vo
           </p>
         </div>
         <div className="row wrap">
+          {analyze && e.summary.length > 0 && (
+            <button onClick={analyze}>
+              <Activity size={16} />
+              性能分析 / Roofline
+            </button>
+          )}
+          {e.status === 'completed' && e.summary.length > 0 && <PublishButton sourceId={e.id} />}
           {e.status !== 'running' && (
             <a className="btn" download href={'/api/' + url + '/report'}>
               <Download size={17} />
@@ -268,9 +284,6 @@ export function Report({ id, rerun }: { id: string; rerun: (e: Experiment) => vo
           <div className="empty">暂无有效样本，请查看运行记录。</div>
         )}
       </div>
-      <p className="note">
-        输入和生成独立测量。两个阶段共享进程峰值内存。导出的 JSON 与原始日志可能包含本机路径。
-      </p>
     </>
   )
 }

@@ -1,0 +1,135 @@
+.fit-machine {
+  display: grid;
+  grid-template-columns: 1.25fr 1.25fr 1fr 1fr;
+  padding: 21px 0;
+}
+.fit-machine > div {
+  display: grid;
+  gap: 7px;
+  padding: 0 clamp(14px, 1.7vw, 28px);
+  min-width: 0;
+}
+.fit-machine > div + div { border-left: 1px solid var(--border) }
+.fit-machine svg { color: var(--blue) }
+.fit-machine > div > :first-child { color: #475874; font-weight: 550; gap: 7px }
+.fit-machine b { font-size: clamp(15px, 1.2vw, 19px); font-weight: 650 }
+.fit-machine > div > b, .fit-machine > div > small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fit-meter {
+  background: #e7edf3;
+  border-radius: 10px;
+  margin-top: 4px;
+  height: 5px;
+  overflow: hidden;
+}
+.fit-meter > div { background: var(--teal); height: 100%; border-radius: inherit }
+.fit-machine > div:last-child .fit-meter > div { background: var(--blue) }
+.fit-config, .fit-plan {
+  margin-top: 17px;
+  padding: 19px 22px;
+  overflow-wrap: anywhere;
+}
+.fit-fields {
+  display: grid;
+  grid-template-columns: 1.4fr repeat(3, 1fr) 1.25fr;
+  gap: 14px;
+  margin-top: 15px;
+}
+.fit-fields label { color: #50617b; font-size: 13px; min-width: 0 }
+.fit-fields input, .fit-fields select {
+  display: block;
+  padding: 9px;
+  height: 39px;
+  font-size: 14px;
+  color: var(--ink);
+  margin-top: 7px;
+  width: 100%;
+}
+.fit-add { padding: 4px 17px 16px; margin-bottom: 13px }
+.fit-alert { color: #9b570d; margin-bottom: 12px }
+.fit-ok { color: var(--teal) }
+.fit-hint {
+  padding: 14px 21px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.65;
+  border-bottom: 1px solid var(--border);
+}
+.fit-table[aria-busy='true'] { opacity: .55 }
+.fit-table { white-space: normal }
+.fit-table th, .fit-table td { padding: 13px clamp(9px, 1.1vw, 17px); white-space: nowrap }
+.fit-table tbody + tbody { border-top: 1px solid #e8edf3 }
+.fit-table th:first-child, .fit-table td:first-child { padding-left: 21px }
+.fit-table .fit-name { white-space: normal; min-width: 100px; max-width: 23vw }
+.fit-name button {
+  text-align: left;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  display: block;
+  white-space: normal;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.fit-table small { display: block; margin-top: 4px; font-size: 11px; line-height: 1.5 }
+.fit-table .fit-more { color: var(--muted); padding-left: 0; width: 30px }
+.fit-table .fit-check { padding-right: 0; width: 28px; cursor: default }
+.fit-check input { margin: 0; width: 16px; height: 16px; accent-color: var(--blue); cursor: pointer }
+.fit-table .fit-expanded td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: #f8fafc;
+  padding: 14px 21px;
+}
+.fit-expanded p { margin-top: 4px; line-height: 1.6; font-size: 12px }
+.fit-selected { background: #f6f6ff }
+.fit-table .tag.likely { color: #186a86; background: #e7f6fc }
+.fit-table .tag.tight, .fit-table .tag.partial { color: #995616; background: #fff3de }
+.fit-results strong { font-size: 16px; color: var(--ink) }
+.fit-history h2, .fit-history a { padding: 18px 22px }
+.fit-history a { border-top: 1px solid var(--border); overflow-wrap: anywhere; font-size: 13px }
+.fit-history a .tag { margin-left: auto; flex-shrink: 0 }
+
+@media (max-width: 840px) {
+  .fit-machine { grid-template-columns: 1fr 1fr; row-gap: 18px; padding: 16px 0 }
+  .fit-machine > div:nth-child(3) { border: 0 }
+  .fit-machine > div > b, .fit-machine > div > small { white-space: normal; overflow-wrap: anywhere }
+  .fit-config, .fit-plan, .fit-history h2, .fit-history a { padding: 16px }
+  .fit-fields { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+}
+@media (max-width: 760px) {
+  .fit-hint { padding: 12px 15px }
+  .fit-table, .fit-table tbody, .fit-expanded, .fit-expanded td { display: block }
+  .fit-table thead { display: none }
+  .fit-table .clickable {
+    display: grid;
+    padding: 15px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+    position: relative;
+  }
+  .fit-table .clickable td { padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere }
+  .fit-table .fit-name { max-width: none; grid-column: 1 / -1; margin-right: 20px }
+  .fit-table .fit-check { position: absolute; left: 15px; top: 16px }
+  .fit-options .fit-check:has(input) + .fit-name { margin-left: 27px }
+  .fit-table .fit-more { position: absolute; right: 0; top: 15px }
+  .fit-table [data-label]::before {
+    content: attr(data-label);
+    font-size: 11px;
+    color: var(--muted);
+    display: block;
+    margin-bottom: 4px;
+  }
+  .fit-table .fit-expanded td { padding: 13px 15px }
+}
+@media (max-width: 560px) {
+  .fit-fields { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .fit-fields label:first-child { grid-column: 1 / -1 }
+  .fit-fields label { font-size: 12px }
+  .fit-machine > div { padding: 0 12px }
+  .fit-machine small { font-size: 11px }
+  .fit-history a { flex-wrap: wrap; gap: 4px }
+  .fit-history a .tag { margin-left: 0 }
+}

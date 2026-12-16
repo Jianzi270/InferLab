@@ -8,7 +8,7 @@ if not exist ".venv\Scripts\python.exe" (
     if errorlevel 1 goto failed
 )
 set "PY=.venv\Scripts\python.exe"
-"%PY%" -c "import fastapi, psutil, uvicorn" >nul 2>&1
+"%PY%" -c "import fastapi, psutil, uvicorn, numpy" >nul 2>&1
 if errorlevel 1 (
     "%PY%" -m pip install -r requirements.txt
     if errorlevel 1 goto failed

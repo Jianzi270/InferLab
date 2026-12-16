@@ -1,0 +1,635 @@
+{
+  "schema": 1,
+  "description": "Curated reference benchmark entries covering representative CPUs, GPUs, quantizations, and inference frameworks.",
+  "entries": [
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-cpu-m4max-05b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "cpu",
+        "device_name": "Apple M4 Max (16-Core)",
+        "cpu": "Apple M4 Max (16-Core)",
+        "cpu_cores": 16,
+        "cpu_threads": 16,
+        "ram_gib": 64.0,
+        "memory_bw_gbs": 410.0,
+        "os_family": "macOS"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CPU", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-0.5B-Instruct", "quant": "Q4_K_M", "params_b": 0.5, "weight_mib": 463.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 12, "batch": 512, "kv_cache": "f16", "gpu_layers": 0 },
+      "metrics": { "prefill_tps": 520.0, "decode_tps": 168.0, "peak_ram_mib": 610.0, "repeats": 3 },
+      "price_cny": 26000
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-cpu-7950x-05b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "cpu",
+        "device_name": "AMD Ryzen 9 7950X",
+        "cpu": "AMD Ryzen 9 7950X",
+        "cpu_cores": 16,
+        "cpu_threads": 32,
+        "ram_gib": 64.0,
+        "memory_bw_gbs": 74.5,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CPU", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-0.5B-Instruct", "quant": "Q4_K_M", "params_b": 0.5, "weight_mib": 463.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 16, "batch": 512, "kv_cache": "f16", "gpu_layers": 0 },
+      "metrics": { "prefill_tps": 412.5, "decode_tps": 114.2, "peak_ram_mib": 585.0, "repeats": 3 },
+      "price_cny": 3600
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-cpu-14700k-05b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "cpu",
+        "device_name": "Intel Core i7-14700K",
+        "cpu": "Intel Core i7-14700K",
+        "cpu_cores": 20,
+        "cpu_threads": 28,
+        "ram_gib": 32.0,
+        "memory_bw_gbs": 82.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CPU", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-0.5B-Instruct", "quant": "Q4_K_M", "params_b": 0.5, "weight_mib": 463.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 12, "batch": 512, "kv_cache": "f16", "gpu_layers": 0 },
+      "metrics": { "prefill_tps": 295.4, "decode_tps": 96.8, "peak_ram_mib": 572.0, "repeats": 3 },
+      "price_cny": 2600
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-cpu-7840hs-05b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "cpu",
+        "device_name": "AMD Ryzen 7 7840HS",
+        "cpu": "AMD Ryzen 7 7840HS",
+        "cpu_cores": 8,
+        "cpu_threads": 16,
+        "ram_gib": 32.0,
+        "memory_bw_gbs": 66.2,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CPU", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-0.5B-Instruct", "quant": "Q4_K_M", "params_b": 0.5, "weight_mib": 463.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 0 },
+      "metrics": { "prefill_tps": 248.0, "decode_tps": 84.5, "peak_ram_mib": 560.0, "repeats": 3 },
+      "price_cny": 1600
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-cpu-7950x-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "cpu",
+        "device_name": "AMD Ryzen 9 7950X",
+        "cpu": "AMD Ryzen 9 7950X",
+        "cpu_cores": 16,
+        "cpu_threads": 32,
+        "ram_gib": 64.0,
+        "memory_bw_gbs": 74.5,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CPU", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 16, "batch": 512, "kv_cache": "f16", "gpu_layers": 0 },
+      "metrics": { "prefill_tps": 64.2, "decode_tps": 13.8, "peak_ram_mib": 5180.0, "repeats": 3 },
+      "price_cny": 3600
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-cpu-14700k-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "cpu",
+        "device_name": "Intel Core i7-14700K",
+        "cpu": "Intel Core i7-14700K",
+        "cpu_cores": 20,
+        "cpu_threads": 28,
+        "ram_gib": 32.0,
+        "memory_bw_gbs": 82.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CPU", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 12, "batch": 512, "kv_cache": "f16", "gpu_layers": 0 },
+      "metrics": { "prefill_tps": 46.8, "decode_tps": 12.1, "peak_ram_mib": 5120.0, "repeats": 3 },
+      "price_cny": 2600
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-cpu-7800x3d-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "cpu",
+        "device_name": "AMD Ryzen 7 7800X3D",
+        "cpu": "AMD Ryzen 7 7800X3D",
+        "cpu_cores": 8,
+        "cpu_threads": 16,
+        "ram_gib": 32.0,
+        "memory_bw_gbs": 68.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CPU", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 0 },
+      "metrics": { "prefill_tps": 44.5, "decode_tps": 11.4, "peak_ram_mib": 5100.0, "repeats": 3 },
+      "price_cny": 2700
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-cpu-7840hs-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "cpu",
+        "device_name": "AMD Ryzen 7 7840HS",
+        "cpu": "AMD Ryzen 7 7840HS",
+        "cpu_cores": 8,
+        "cpu_threads": 16,
+        "ram_gib": 32.0,
+        "memory_bw_gbs": 66.2,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CPU", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 0 },
+      "metrics": { "prefill_tps": 39.2, "decode_tps": 10.6, "peak_ram_mib": 5090.0, "repeats": 3 },
+      "price_cny": 1600
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-cpu-m3pro-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "cpu",
+        "device_name": "Apple M3 Pro (12-Core)",
+        "cpu": "Apple M3 Pro (12-Core)",
+        "cpu_cores": 12,
+        "cpu_threads": 12,
+        "ram_gib": 36.0,
+        "memory_bw_gbs": 150.0,
+        "os_family": "macOS"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CPU", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 0 },
+      "metrics": { "prefill_tps": 48.0, "decode_tps": 18.2, "peak_ram_mib": 5150.0, "repeats": 3 },
+      "price_cny": 14500
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4090-05b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4090",
+        "cpu": "AMD Ryzen 9 7950X",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "vram_gib": 24.0,
+        "ram_gib": 64.0,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-0.5B-Instruct", "quant": "Q4_K_M", "params_b": 0.5, "weight_mib": 463.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 25 },
+      "metrics": { "prefill_tps": 26500.0, "decode_tps": 498.5, "peak_ram_mib": 820.0, "peak_vram_mib": 980.0, "repeats": 3 },
+      "price_cny": 13500
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4060-05b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060",
+        "vram_gib": 8.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-0.5B-Instruct", "quant": "Q4_K_M", "params_b": 0.5, "weight_mib": 463.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 25 },
+      "metrics": { "prefill_tps": 13420.0, "decode_tps": 286.4, "peak_ram_mib": 740.0, "peak_vram_mib": 760.0, "repeats": 3 },
+      "price_cny": 2300
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4090-7b-q4",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4090",
+        "cpu": "AMD Ryzen 9 7950X",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "vram_gib": 24.0,
+        "ram_gib": 64.0,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 6420.0, "decode_tps": 162.4, "peak_ram_mib": 1420.0, "peak_vram_mib": 5480.0, "repeats": 3 },
+      "price_cny": 13500
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-3090-7b-q4",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 3090",
+        "cpu": "AMD Ryzen 9 7950X",
+        "gpu": "NVIDIA GeForce RTX 3090",
+        "vram_gib": 24.0,
+        "ram_gib": 64.0,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 4280.0, "decode_tps": 141.8, "peak_ram_mib": 1390.0, "peak_vram_mib": 5420.0, "repeats": 3 },
+      "price_cny": 5500
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4070s-7b-q4",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4070 Super",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4070 Super",
+        "vram_gib": 12.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 3650.0, "decode_tps": 94.6, "peak_ram_mib": 1360.0, "peak_vram_mib": 5380.0, "repeats": 3 },
+      "price_cny": 4600
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-m4max-7b-q4",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "Apple M4 Max GPU (40-Core)",
+        "cpu": "Apple M4 Max (16-Core)",
+        "gpu": "Apple M4 Max GPU (40-Core)",
+        "vram_gib": 48.0,
+        "ram_gib": 64.0,
+        "os_family": "macOS"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "Metal", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 1680.0, "decode_tps": 88.2, "peak_ram_mib": 5240.0, "peak_vram_mib": 5180.0, "repeats": 3 },
+      "price_cny": 26000
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-7800xt-7b-q4",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "AMD Radeon RX 7800 XT",
+        "cpu": "AMD Ryzen 7 7800X3D",
+        "gpu": "AMD Radeon RX 7800 XT",
+        "vram_gib": 16.0,
+        "ram_gib": 32.0,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "ROCm", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 2240.0, "decode_tps": 81.5, "peak_ram_mib": 1340.0, "peak_vram_mib": 5460.0, "repeats": 3 },
+      "price_cny": 3600
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4060ti16-7b-q4",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060 Ti 16GB",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060 Ti 16GB",
+        "vram_gib": 16.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 2180.0, "decode_tps": 55.8, "peak_ram_mib": 1310.0, "peak_vram_mib": 5320.0, "repeats": 3 },
+      "price_cny": 3400
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-3060-12g-7b-q4",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 3060 12GB",
+        "cpu": "AMD Ryzen 7 7800X3D",
+        "gpu": "NVIDIA GeForce RTX 3060 12GB",
+        "vram_gib": 12.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 1760.0, "decode_tps": 61.2, "peak_ram_mib": 1320.0, "peak_vram_mib": 5360.0, "repeats": 3 },
+      "price_cny": 1900
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4060-7b-q2",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060",
+        "vram_gib": 8.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q2_K", "params_b": 7.6, "weight_mib": 2880.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 1910.0, "decode_tps": 73.4, "peak_ram_mib": 1150.0, "peak_vram_mib": 3680.0, "repeats": 3 },
+      "price_cny": 2300
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4060-7b-q3m",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060",
+        "vram_gib": 8.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q3_K_M", "params_b": 7.6, "weight_mib": 3630.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 1980.0, "decode_tps": 61.8, "peak_ram_mib": 1210.0, "peak_vram_mib": 4450.0, "repeats": 3 },
+      "price_cny": 2300
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4060-7b-q4m",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060",
+        "vram_gib": 8.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 1960.0, "decode_tps": 52.6, "peak_ram_mib": 1280.0, "peak_vram_mib": 5310.0, "repeats": 3 },
+      "price_cny": 2300
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4060-7b-q5m",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060",
+        "vram_gib": 8.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q5_K_M", "params_b": 7.6, "weight_mib": 5190.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 1920.0, "decode_tps": 45.2, "peak_ram_mib": 1350.0, "peak_vram_mib": 6050.0, "repeats": 3 },
+      "price_cny": 2300
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4060-7b-q6k",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060",
+        "vram_gib": 8.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q6_K", "params_b": 7.6, "weight_mib": 5960.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 1860.0, "decode_tps": 39.4, "peak_ram_mib": 1410.0, "peak_vram_mib": 6840.0, "repeats": 3 },
+      "price_cny": 2300
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4090-7b-q8",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4090",
+        "cpu": "AMD Ryzen 9 7950X",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "vram_gib": 24.0,
+        "ram_gib": 64.0,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q8_0", "params_b": 7.6, "weight_mib": 7720.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 6120.0, "decode_tps": 103.5, "peak_ram_mib": 1680.0, "peak_vram_mib": 8640.0, "repeats": 3 },
+      "price_cny": 13500
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-fw-4060-vulkan-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060",
+        "vram_gib": 8.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "Vulkan", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 1480.0, "decode_tps": 46.8, "peak_ram_mib": 1320.0, "peak_vram_mib": 5380.0, "repeats": 3 },
+      "price_cny": 2300
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-fw-4060-ollama-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060",
+        "vram_gib": 8.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "Ollama", "backend_name": "CUDA", "engine_version": "0.6" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 1790.0, "decode_tps": 49.5, "peak_ram_mib": 1460.0, "peak_vram_mib": 5490.0, "repeats": 3 },
+      "price_cny": 2300
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-fw-4090-vllm-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4090",
+        "cpu": "AMD Ryzen 9 7950X",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "vram_gib": 24.0,
+        "ram_gib": 64.0,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "vLLM", "backend_name": "CUDA", "engine_version": "0.8" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "AWQ", "params_b": 7.6, "weight_mib": 4120.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 7280.0, "decode_tps": 154.0, "peak_ram_mib": 2640.0, "peak_vram_mib": 6420.0, "repeats": 3 },
+      "price_cny": 13500
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-fw-4090-ollama-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4090",
+        "cpu": "AMD Ryzen 9 7950X",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "vram_gib": 24.0,
+        "ram_gib": 64.0,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "Ollama", "backend_name": "CUDA", "engine_version": "0.6" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "Q4_K_M", "params_b": 7.6, "weight_mib": 4460.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 5840.0, "decode_tps": 151.2, "peak_ram_mib": 1620.0, "peak_vram_mib": 5620.0, "repeats": 3 },
+      "price_cny": 13500
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-fw-m4max-mlx-7b",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "Apple M4 Max GPU (40-Core)",
+        "cpu": "Apple M4 Max (16-Core)",
+        "gpu": "Apple M4 Max GPU (40-Core)",
+        "vram_gib": 48.0,
+        "ram_gib": 64.0,
+        "os_family": "macOS"
+      },
+      "backend": { "framework": "MLX", "backend_name": "Metal", "engine_version": "0.24" },
+      "model": { "name": "Qwen2.5-7B-Instruct", "quant": "MLX-4bit", "params_b": 7.6, "weight_mib": 4210.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 29 },
+      "metrics": { "prefill_tps": 2150.0, "decode_tps": 96.4, "peak_ram_mib": 4950.0, "peak_vram_mib": 4950.0, "repeats": 3 },
+      "price_cny": 26000
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4090-14b-q4",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4090",
+        "cpu": "AMD Ryzen 9 7950X",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "vram_gib": 24.0,
+        "ram_gib": 64.0,
+        "os_family": "Linux"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-14B-Instruct", "quant": "Q4_K_M", "params_b": 14.8, "weight_mib": 8570.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 49 },
+      "metrics": { "prefill_tps": 3240.0, "decode_tps": 89.4, "peak_ram_mib": 1920.0, "peak_vram_mib": 9860.0, "repeats": 3 },
+      "price_cny": 13500
+    },
+    {
+      "source": "reference",
+      "source_type": "external",
+      "source_id": "ref-gpu-4060ti16-14b-q4",
+      "published_at": "2026-12-01T00:00:00+08:00",
+      "hardware": {
+        "device_type": "gpu",
+        "device_name": "NVIDIA GeForce RTX 4060 Ti 16GB",
+        "cpu": "Intel Core i7-14700K",
+        "gpu": "NVIDIA GeForce RTX 4060 Ti 16GB",
+        "vram_gib": 16.0,
+        "ram_gib": 32.0,
+        "os_family": "Windows"
+      },
+      "backend": { "framework": "llama.cpp", "backend_name": "CUDA", "engine_version": "b12977" },
+      "model": { "name": "Qwen2.5-14B-Instruct", "quant": "Q4_K_M", "params_b": 14.8, "weight_mib": 8570.0 },
+      "workload": { "prompt": 512, "generation": 128, "threads": 8, "batch": 512, "kv_cache": "f16", "gpu_layers": 49 },
+      "metrics": { "prefill_tps": 1120.0, "decode_tps": 29.8, "peak_ram_mib": 1780.0, "peak_vram_mib": 9720.0, "repeats": 3 },
+      "price_cny": 3400
+    }
+  ]
+}

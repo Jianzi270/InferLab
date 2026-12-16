@@ -138,7 +138,7 @@ def render_html(detail: dict) -> str:
             break
     ram = env.get("memory_bytes")
     interval = env.get("rss_interval_ms")
-    rss_note = f"每 {interval:d} 毫秒采样，可能遗漏短时峰值。" if type(interval) is int else "采样间隔未知。"
+    rss_note = f"峰值 RSS 采样间隔 {interval:d} 毫秒。" if type(interval) is int else ""
     build = _label(backend.get("build_number"))
     commit = _label(backend.get("build_commit"))
     metadata = [
@@ -174,7 +174,7 @@ def render_html(detail: dict) -> str:
 <pre>python -m backend.e001 --bench $bench --model $model --threads {threads} --repeats {repeats}</pre>
 <p>每组测量前预热。输入处理与生成分别测试，生成阶段不沿用前面的输入。</p></section>
 <section><h2>逐次测量</h2>
-<p>吞吐量单位为 tokens/s。两个阶段共用一个进程，RSS 为该进程的常驻内存。{rss_note}缺失值显示为“—”。</p>
+<p>吞吐量单位为 tokens/s。{rss_note}</p>
 {_table(samples)}</section>
-<footer><span>InferLab · 本地推理实验</span><span>此报告仅含本次实验的测量结果与复测条件</span></footer>
+<footer><span>InferLab · 本地 AI 性能实验平台</span><span>E001 CPU 线程基准报告</span></footer>
 </main></body></html>"""

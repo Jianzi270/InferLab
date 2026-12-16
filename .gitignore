@@ -2,6 +2,7 @@
 *.gguf
 /results/
 /.tools/
+/core/bin/
 *.sqlite
 *.sqlite3
 *.sqlite*-wal

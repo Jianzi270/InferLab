@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Box, FilePlus2, FolderOpen, Play, Square, SlidersHorizontal, Clock3 } from 'lucide-react'
-import { active, api, modelName, size, states, type State, type Job } from './api'
+import { active, api, modelName, paramsFmt, size, states, type GgufInfo, type State, type Job } from './api'
 
 export function AddModel({ select }: { select: (path: string) => void }) {
   const [path, set] = useState('')
@@ -41,6 +41,22 @@ export function AddModel({ select }: { select: (path: string) => void }) {
 }
 
 export function Library({ data, select }: { data: State; select: (model: string) => void }) {
+  const [meta, setMeta] = useState<Record<string, GgufInfo>>({})
+  useEffect(() => {
+    let live = true
+    data.models.forEach((m) => {
+      if (meta[m.path]) return
+      api<GgufInfo>('models/inspect?path=' + encodeURIComponent(m.path))
+        .then((info) => {
+          if (live) setMeta((prev) => ({ ...prev, [m.path]: info }))
+        })
+        .catch(() => {})
+    })
+    return () => {
+      live = false
+    }
+  }, [data.models.map((m) => m.path).join('|')])
+
   return (
     <>
       <div className="card pad">
@@ -49,24 +65,34 @@ export function Library({ data, select }: { data: State; select: (model: string)
         <AddModel select={select} />
       </div>
       <h2 className="section-title">可用模型 · {data.models.length}</h2>
-      {data.models.map((m) => (
-        <div key={m.path} className="card pad model row space">
-          <div className="row">
-            <div className="tile">
-              <Box />
+      {data.models.map((m) => {
+        const info = meta[m.path]
+        return (
+          <div key={m.path} className="card pad model row space">
+            <div className="row">
+              <div className="tile">
+                <Box />
+              </div>
+              <div>
+                <h3>{modelName(m.path)}</h3>
+                <p>
+                  {size(m.bytes)} · {info?.quant_type || 'GGUF'}
+                  {info?.architecture ? ` · ${info.architecture}` : ''}
+                  {info?.active_params ? ` · ${paramsFmt(info.active_params)} 活跃参数` : ''}
+                  {info?.n_layers ? ` · ${info.n_layers} 层` : ''}
+                  {info?.context_length ? ` · ${Math.round(info.context_length / 1024)}K 上下文` : ''}
+                  {info?.bits_per_weight ? ` · ${info.bits_per_weight} bpw` : ''}
+                </p>
+                <small>{m.path}</small>
+              </div>
             </div>
-            <div>
-              <h3>{modelName(m.path)}</h3>
-              <p>{size(m.bytes)} · GGUF</p>
-              <small>{m.path}</small>
-            </div>
+            <button onClick={() => select(m.path)}>
+              <Play size={15} />
+              测试模型
+            </button>
           </div>
-          <button onClick={() => select(m.path)}>
-            <Play size={15} />
-            测试模型
-          </button>
-        </div>
-      ))}
+        )
+      })}
     </>
   )
 }
@@ -189,6 +215,7 @@ export function Bench({
           className="primary"
           disabled={
             busy ||
+            !!data.fitting ||
             !model ||
             !data.bench ||
             !threads.length ||

@@ -1,0 +1,9 @@
+[
+  {"name": "通用 3B",  "quant": "Q4_K_M", "params_b": 3,  "bits_per_weight": 5,   "n_layers": 28, "head_count_kv": 4, "head_dim": 128},
+  {"name": "通用 7B",  "quant": "Q4_K_M", "params_b": 7,  "bits_per_weight": 5,   "n_layers": 32, "head_count_kv": 8, "head_dim": 128},
+  {"name": "通用 7B",  "quant": "Q5_K_M", "params_b": 7,  "bits_per_weight": 6,   "n_layers": 32, "head_count_kv": 8, "head_dim": 128},
+  {"name": "通用 7B",  "quant": "Q8_0",   "params_b": 7,  "bits_per_weight": 8.5, "n_layers": 32, "head_count_kv": 8, "head_dim": 128},
+  {"name": "通用 14B", "quant": "Q4_K_M", "params_b": 14, "bits_per_weight": 5,   "n_layers": 40, "head_count_kv": 8, "head_dim": 128},
+  {"name": "通用 32B", "quant": "Q4_K_M", "params_b": 32, "bits_per_weight": 5,   "n_layers": 64, "head_count_kv": 8, "head_dim": 128},
+  {"name": "通用 70B", "quant": "Q4_K_M", "params_b": 70, "bits_per_weight": 5,   "n_layers": 80, "head_count_kv": 8, "head_dim": 128}
+]

@@ -1,0 +1,23 @@
+{
+  "name": "InferLab-Repeatable-Toolchain-Suite",
+  "profile": {
+    "mode": "quick"
+  },
+  "bench": {
+    "model": "models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    "threads": [1, 2, 4, 8],
+    "repeats": 3
+  },
+  "analyze": true,
+  "tune": {
+    "models": ["models/qwen2.5-0.5b-instruct-q4_k_m.gguf"],
+    "threads": [4, 6, 8, 12],
+    "batches": [256, 512, 1024],
+    "gpu_layers": [0],
+    "caches": ["f16", "q8_0", "q4_0"],
+    "objective": "decode",
+    "strategy": "bayesian",
+    "budget": 6,
+    "repeats": 2
+  }
+}

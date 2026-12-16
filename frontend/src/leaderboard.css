@@ -1,0 +1,185 @@
+.lb-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.lb-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.lb-tabs button {
+  padding: 9px 14px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+.lb-tabs button.on {
+  background: #122238;
+  border-color: #122238;
+  color: #74edd4;
+}
+.lb-filters {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  gap: 10px;
+}
+.lb-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+}
+.lb-stat {
+  padding: 16px 18px;
+}
+.lb-stat small {
+  display: block;
+}
+.lb-stat strong {
+  display: block;
+  margin-top: 6px;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.lb-stat .sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lb-publish-box {
+  margin-top: 14px;
+  padding: 16px 18px;
+  background: #f5f7fc;
+  border: 1px solid #dfe5f2;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lb-publish-box .row {
+  gap: 10px;
+}
+.lb-publish-box select {
+  flex: 1;
+  min-width: 240px;
+}
+.lb-publish-box input {
+  width: 210px;
+}
+.lb-table th,
+.lb-table td {
+  padding: 12px 13px;
+  vertical-align: middle;
+}
+.lb-table tr.is-local {
+  background: #f2fbf8;
+}
+.lb-table tr.is-local td:first-child {
+  box-shadow: inset 3px 0 #00a58c;
+}
+.lb-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-weight: 700;
+  font-size: 12px;
+  background: #eef2f8;
+  color: #4d5f79;
+}
+.lb-rank.r1 {
+  background: #fef3c7;
+  color: #b45309;
+}
+.lb-rank.r2 {
+  background: #e2e8f0;
+  color: #334155;
+}
+.lb-rank.r3 {
+  background: #ffedd5;
+  color: #c2410c;
+}
+.lb-src {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.lb-src.local {
+  background: #dcfce7;
+  color: #047857;
+}
+.lb-src.imported {
+  background: #fef3c7;
+  color: #b45309;
+}
+.lb-src.reference {
+  background: #eef2ff;
+  color: #4338ca;
+}
+.lb-dev {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lb-dev b {
+  font-weight: 600;
+}
+.lb-price-input {
+  width: 96px;
+  padding: 5px 8px;
+  font-size: 13px;
+  text-align: right;
+}
+.lb-bar-mini {
+  height: 5px;
+  border-radius: 3px;
+  background: #e5ebf3;
+  margin-top: 5px;
+  overflow: hidden;
+  min-width: 72px;
+}
+.lb-bar-mini i {
+  display: block;
+  height: 100%;
+  margin: 0;
+  border-radius: 3px;
+  width: auto;
+  background: #514bdd;
+}
+.lb-bar-mini.local i {
+  background: #00a58c;
+}
+.lb-chart-tall {
+  height: 350px;
+  width: 100%;
+  margin-top: 10px;
+}
+.lb-toast {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #e8f9f3;
+  color: #046c56;
+  border: 1px solid #b5ebda;
+  font-size: 13px;
+  font-weight: 550;
+}
+@media (max-width: 960px) {
+  .lb-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .lb-stats {
+    grid-template-columns: 1fr;
+  }
+}
