@@ -448,8 +448,143 @@ export type LeaderboardPayload = {
   default_prices_cny: Record<string, number>
   remote_configured: boolean
 }
+export type PresetCandidate = {
+  id: string
+  name: string
+  quant: string
+  params_b: number
+  bits_per_weight: number
+  n_layers: number
+  head_count_kv: number
+  head_dim: number
+  context_limit: number
+  size_mib: number
+  role: string
+  tier: string
+  filename: string
+  summary: string
+  estimate: {
+    weights_mib: number
+    kv_mib: number
+    ram_mib: number
+    vram_mib: number
+  }
+  fits: boolean
+  fit_status: 'recommended' | 'likely' | 'tight'
+  utilization_pct: number | null
+  reason: string
+  badge: string | null
+  downloaded: boolean
+  local_path: string | null
+  download_url: string | null
+}
+export type RecommendationPlan = {
+  hardware_profile: {
+    tier_id: string
+    tier_label: string
+    mode: 'gpu' | 'cpu'
+    device: string
+    device_name: string
+    cpu: string
+    logical_threads: number
+    physical_cores: number | null
+    ram_total_mib: number | null
+    ram_available_mib: number | null
+    vram_total_mib: number | null
+    vram_free_mib: number | null
+    gpus: string[]
+    devices: { id: string; name: string; total_mib: number | null; free_mib: number | null }[]
+    bench_path: string | null
+    backend_ready: boolean
+    backend_action: string | null
+    os: string
+  }
+  recommended_workload: {
+    device: string
+    prompt: number
+    generation: number
+    threads: number
+    repeats: number
+    timeout: number
+    gpu_layers: number
+    batch: number
+    kv_cache: string
+  }
+  primary: PresetCandidate | null
+  smoke: PresetCandidate | null
+  candidates: PresetCandidate[]
+}
+export type DownloadTask = {
+  preset_id: string
+  name?: string
+  quant?: string
+  filename: string
+  status: string
+  cached: boolean
+  mirror: string
+  bytes_done: number
+  bytes_total: number | null
+  pct: number | null
+  speed_mbps: number
+  eta_s: number | null
+  path: string | null
+  error: string | null
+}
+export type AutopilotResultRow = {
+  name: string
+  quant: string | null
+  status: string
+  stage: string | null
+  actual_device: string | null
+  verified: boolean
+  prefill_tps: number | null
+  decode_tps: number | null
+  peak_ram_mib: number | null
+  peak_vram_mib: number | null
+  error: string | null
+}
+export type AutopilotRecord = {
+  schema: number
+  id: string
+  started: string
+  ended: string | null
+  status: string
+  stage: string
+  hardware_profile: RecommendationPlan['hardware_profile']
+  workload: RecommendationPlan['recommended_workload']
+  selected_presets: {
+    id: string
+    name: string
+    quant: string
+    filename: string
+    size_mib: number | null
+    downloaded: boolean
+    local_path: string | null
+  }[]
+  downloads: DownloadTask[]
+  fit_id: string | null
+  profile_id: string | null
+  published_ids: string[]
+  results: AutopilotResultRow[]
+  error: string | null
+}
+export type AutopilotSummary = {
+  id: string
+  status: string
+  stage: string | null
+  started: string
+  ended: string | null
+  device: string | null
+  tier_label: string | null
+  models: string[]
+  fit_id: string | null
+  results: AutopilotResultRow[]
+  error: string | null
+}
 export type State = {
   fitting?: string | null
+  autopiloting?: string | null
+  downloading?: string[]
   models: { path: string; bytes: number }[]
   history: Experiment[]
   jobs: Job[]

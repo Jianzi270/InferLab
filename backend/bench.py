@@ -11,6 +11,17 @@ BATCH = 2048
 PHASES = {(PREFILL, 0): "prefill", (0, DECODE): "decode"}
 
 
+def gguf_header(path: Path) -> bool:
+    """Cheap GGUF header check, without the llama-bench comma-path restriction."""
+    try:
+        with path.open("rb") as f:
+            header = f.read(16)
+    except OSError:
+        return False
+    # Ollama stores GGUFs under content hashes without a .gguf suffix.
+    return len(header) == 16 and header[:4] == b"GGUF" and any(header[8:16])
+
+
 def check_model(path: Path) -> None:
     if not path.is_file():
         raise ValueError(f"找不到模型文件 {path}")

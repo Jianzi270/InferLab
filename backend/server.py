@@ -1,6 +1,7 @@
 """Serve the desktop dashboard and local-only benchmark API."""
 
 import argparse
+import ipaddress
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,8 +21,10 @@ from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from .autopilot import AutopilotRequest, AutopilotRunner
 from .bench import check_model
 from .capabilities import ensure_probe_binary, inspect_bench_capabilities
+from .downloader import DownloadManager
 from .export import render_html
 from .fit import FitRequest, FitRunner, Workload, preview
 from .gguf import inspect_gguf
@@ -54,6 +58,7 @@ from .profiler_export import (
     render_profiler_html,
     render_profiler_markdown,
 )
+from .recommend import load_presets, recommend_plan
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -86,13 +91,73 @@ class ImportBundleRequest(BaseModel):
     entries: list[dict] = Field(min_length=1, max_length=500)
 
 
+class DownloadRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    preset_id: str = Field(min_length=1, max_length=64)
+    mirror: str = Field(default="auto", min_length=1, max_length=256)
+    force: bool = False
+
+
 def find_bench(root):
     override = os.environ.get("INFERLAB_BENCH")
     if override:
         return Path(override).resolve()
     name = "llama-bench.exe" if os.name == "nt" else "llama-bench"
     local = sorted((root / ".tools").glob(f"*/{name}"))
-    return local[-1] if local else Path(shutil.which(name) or root / ".tools" / name)
+    if local:
+        def _priority(exe: Path):
+            folder_low = exe.parent.name.lower()
+            siblings = {p.name.lower() for p in exe.parent.iterdir() if p.is_file()}
+            is_cuda = "cuda" in folder_low or any("ggml-cuda" in s or "cublas" in s for s in siblings)
+            is_rocm = "rocm" in folder_low or "hip" in folder_low or any("ggml-hip" in s for s in siblings)
+            is_vulkan = "vulkan" in folder_low or any("ggml-vulkan" in s for s in siblings)
+            rank = 3 if is_cuda else (2 if is_rocm else (1 if is_vulkan else 0))
+            return (rank, exe.parent.name)
+        return max(local, key=_priority)
+    found = shutil.which(name)
+    return Path(found) if found else Path(root / ".tools" / name)
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _allowed_hostnames(allow_remote: bool, allowed_hosts=None) -> set[str]:
+    """Loopback is always allowed; remote mode adds explicit hostnames (env / --allowed-host).
+
+    IP literals are accepted by the request check so LAN/cloud access by address works without
+    configuration, while DNS names must be listed explicitly (blocks DNS-rebinding attacks).
+    """
+    names = {"127.0.0.1", "localhost", "::1"}
+    if not allow_remote:
+        return names
+    raw = list(allowed_hosts or []) + os.environ.get("INFERLAB_ALLOWED_HOSTS", "").split(",")
+    for item in raw:
+        host = (item or "").strip().lower().strip("[]")
+        if host:
+            names.add(host)
+    return names
+
+
+def _request_host_name(host_header: str) -> str:
+    return (urlsplit("//" + host_header).hostname or "").lower() if host_header else ""
+
+
+def _origin_allowed(origin: str | None, allowed: set[str]) -> bool:
+    if not origin:
+        return True
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    return host in allowed or _is_ip_literal(host)
 
 
 def local_model(raw):
@@ -128,15 +193,19 @@ sys.stdout.buffer.write(path.encode('utf-8'))
         raise HTTPException(400, "无法打开选择窗口，请直接填写本地路径") from e
 
 
-def create_app(root=ROOT, bench=None, output=None, models=None):
+def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote: bool = False,
+               allowed_hosts=None):
     output, models = output or root / "results", models or root / "models"
     models.mkdir(parents=True, exist_ok=True)
     bench = bench or find_bench(root)
+    allowed_hosts = _allowed_hostnames(allow_remote, allowed_hosts)
     history = History(output)
     profiles = ProfileStore(output)
     profiler = ProfileRunner(root, output)
     optimizer = Optimizer(output, bench)
     fit = FitRunner(root, output, bench)
+    downloads = DownloadManager(models)
+    autopilot = AutopilotRunner(root, output, models, bench, fit_runner=fit)
     leaderboard = LeaderboardStore(output, root / "benchmarks" / "leaderboard_seed.json")
     scheduling = threading.Lock()
     registry = output / "models.txt"
@@ -151,6 +220,8 @@ def create_app(root=ROOT, bench=None, output=None, models=None):
         try:
             yield
         finally:
+            autopilot.close()
+            downloads.close()
             fit.close()
             optimizer.close()
             app.state.queue.close()
@@ -161,8 +232,15 @@ def create_app(root=ROOT, bench=None, output=None, models=None):
     async def local_only(request: Request, call_next):
         host = request.headers.get("host", "")
         origin = request.headers.get("origin")
-        if (host.split(":")[0] not in {"127.0.0.1", "localhost"}
-                or (origin and origin != "http://" + host)
+        host_name = _request_host_name(host)
+        if allow_remote:
+            valid_host = bool(host_name) and (host_name in allowed_hosts or _is_ip_literal(host_name))
+            valid_origin = _origin_allowed(origin, allowed_hosts)
+        else:
+            valid_host = host_name in {"127.0.0.1", "localhost", "::1"}
+            valid_origin = (not origin) or origin == "http://" + host
+        if (not valid_host
+                or not valid_origin
                 or request.headers.get("sec-fetch-site") == "cross-site"
                 or (request.method == "POST" and request.headers.get("x-inferlab") != "1")):
             return JSONResponse({"detail": "仅接受本机应用请求"}, 403)
@@ -236,6 +314,8 @@ def create_app(root=ROOT, bench=None, output=None, models=None):
         return any(j.get("status") in ("queued", "running", "cancelling") for j in app.state.queue.list())
 
     def check_fit_idle():
+        if autopilot.active:
+            raise HTTPException(409, "服务器自动检验进行中，请等待完成或取消")
         if fit.active:
             raise HTTPException(409, "模型适配测试进行中，请等待完成或取消")
 
@@ -338,6 +418,7 @@ def create_app(root=ROOT, bench=None, output=None, models=None):
         jobs = app.state.queue.list()
         history.refresh()
         return dict(history=history.list(), jobs=jobs, models=library(), tuning=optimizer.active, fitting=fit.active,
+                    autopiloting=autopilot.active, downloading=downloads.active_ids(),
                     profiling=profiler.status()["status"] == "running",
                     bench=str(bench) if bench.is_file() else None)
 
@@ -569,9 +650,83 @@ def create_app(root=ROOT, bench=None, output=None, models=None):
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    @app.get("/api/server/recommend")
+    def server_recommend(
+        device: str = "auto",
+        prompt: int | None = None,
+        generation: int | None = None,
+        mirror: str = "auto",
+    ):
+        presets_file = root / "benchmarks" / "model_presets.json"
+        try:
+            return recommend_plan(
+                detect(refresh=False),
+                backend_capabilities(refresh=True),
+                model_paths(),
+                presets_path=presets_file,
+                device=device,
+                prompt=prompt,
+                generation=generation,
+                mirror=mirror,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/server/downloads")
+    def server_downloads():
+        return downloads.list()
+
+    @app.post("/api/server/download", status_code=202)
+    def server_start_download(req: DownloadRequest):
+        presets_file = root / "benchmarks" / "model_presets.json"
+        preset = next((p for p in load_presets(presets_file) if p["id"] == req.preset_id), None)
+        if not preset:
+            raise HTTPException(404, f"未找到模型预设：{req.preset_id}")
+        if autopilot.active:
+            raise HTTPException(409, "服务器自检进行中，请等待完成或取消后再下载")
+        return downloads.start(preset, mirror=req.mirror, force=req.force)
+
+    @app.post("/api/server/download/{preset_id}/cancel")
+    def server_cancel_download(preset_id: str):
+        if not downloads.cancel(preset_id):
+            raise HTTPException(409, "下载已结束或不存在")
+        return {"preset_id": preset_id}
+
+    @app.get("/api/server/autopilot")
+    def server_autopilot_list():
+        return {"active": autopilot.active, "history": autopilot.list()}
+
+    @app.post("/api/server/autopilot", status_code=202)
+    def server_start_autopilot(req: AutopilotRequest):
+        with scheduling:
+            check_fit_idle()
+            if optimizer.busy() or benchmark_busy() or profiler.status()["status"] == "running":
+                raise HTTPException(409, "请等待当前实验、调优或硬件微基准结束")
+            if downloads.active_ids():
+                raise HTTPException(409, "模型正在下载中，请等待下载完成后再启动服务器自检")
+            try:
+                return {"id": autopilot.start(req, detect(refresh=False), model_paths())}
+            except (ValueError, OSError) as exc:
+                raise HTTPException(400, str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(409, str(exc)) from exc
+
+    @app.get("/api/server/autopilot/{key}")
+    def server_autopilot_detail(key: str):
+        rec = autopilot.get(key)
+        if rec is None:
+            raise HTTPException(404, "未找到服务器自检记录")
+        return rec
+
+    @app.post("/api/server/autopilot/{key}/cancel")
+    def server_cancel_autopilot(key: str):
+        if not autopilot.cancel(key):
+            raise HTTPException(409, "服务器自检已结束或不存在")
+        return {"id": key}
+
     @app.get("/api/health")
     def health():
-        return {"app": "InferLab", "fit": 1, "leaderboard": 1}
+        return {"app": "InferLab", "fit": 1, "leaderboard": 1, "autopilot": 1}
 
     dist = root / "frontend" / "dist"
     if dist.is_dir():
@@ -581,21 +736,44 @@ def create_app(root=ROOT, bench=None, output=None, models=None):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1", help="监听地址，默认 127.0.0.1（远程访问可设为 0.0.0.0）")
     parser.add_argument("--port", type=int)
     parser.add_argument("--bench", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--models-dir", type=Path)
+    parser.add_argument("--allow-remote", action="store_true", help="允许非 127.0.0.1 的浏览器访问（用于局域网/云服务器）")
+    parser.add_argument("--allowed-host", action="append", default=None, metavar="HOST",
+                        help="远程模式下额外允许的 Host 主机名（可重复；也可用 INFERLAB_ALLOWED_HOSTS 逗号分隔）。IP 字面量始终允许。")
+    parser.add_argument("--headless", action="store_true", help="允许在未构建前端时仅启动 API 服务")
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
-    if not (ROOT / "frontend/dist/index.html").is_file():
-        parser.error("请先在 frontend 运行 npm run build")
+    if not args.headless and not (ROOT / "frontend/dist/index.html").is_file():
+        parser.error("请先在 frontend 运行 npm run build（或加 --headless 仅启动 API）")
+    bind_host = args.host
+    loopback = bind_host in ("127.0.0.1", "localhost", "::1")
+    if not loopback and not args.allow_remote:
+        parser.error(
+            "绑定非回环地址需要同时加 --allow-remote；远程模式没有内置鉴权，建议优先用 SSH 隧道"
+            "（ssh -L 8765:127.0.0.1:8765 user@host）。"
+        )
+    remote = bool(args.allow_remote)
+    if remote:
+        print(
+            "[InferLab] 警告：远程访问已开启，服务没有内置账号/鉴权；请只在可信网络或防火墙后使用，"
+            "或改用 SSH 隧道。可用 --allowed-host / INFERLAB_ALLOWED_HOSTS 限制可访问的主机名"
+            "（IP 字面量始终允许）。",
+            flush=True,
+        )
     with socket.socket() as sock:
         for port in ([args.port] if args.port is not None else [8765, 8766]):
-            url = f"http://127.0.0.1:{port}/"
+            display_host = "127.0.0.1" if bind_host in ("0.0.0.0", "::") else bind_host
+            url = f"http://{display_host}:{port}/"
             try:
-                sock.bind(("127.0.0.1", port))
+                sock.bind((bind_host, port))
                 break
             except OSError:
+                if bind_host != "127.0.0.1":
+                    continue
                 try:
                     with urlopen(url + "api/health", timeout=2) as res:
                         health = json.load(res)
@@ -609,12 +787,13 @@ def main():
                     return
         else:
             parser.error("端口被占用，请用 --port 指定其他端口")
-        print(f"InferLab  {url}", flush=True)
+        print(f"InferLab  {url}" + (f"  (binding {bind_host}, remote enabled)" if remote else ""), flush=True)
         app = create_app(bench=args.bench.resolve() if args.bench else None,
                          output=args.output.resolve() if args.output else None,
-                         models=args.models_dir.resolve() if args.models_dir else None)
-        config = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False)
-        if args.open:
+                         models=args.models_dir.resolve() if args.models_dir else None,
+                         allow_remote=remote, allowed_hosts=args.allowed_host)
+        config = uvicorn.Config(app, host=bind_host, port=port, access_log=False)
+        if args.open and not remote:
             threading.Timer(1, webbrowser.open, args=(url,)).start()
         try:
             uvicorn.Server(config).run(sockets=[sock])

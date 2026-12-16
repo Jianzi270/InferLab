@@ -216,6 +216,7 @@ export function Bench({
           disabled={
             busy ||
             !!data.fitting ||
+            !!data.autopiloting ||
             !model ||
             !data.bench ||
             !threads.length ||

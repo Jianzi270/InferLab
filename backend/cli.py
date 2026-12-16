@@ -10,9 +10,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .autopilot import AutopilotRequest, AutopilotRunner
 from .capabilities import inspect_bench_capabilities
+from .downloader import download_preset
 from .e001 import experiment as run_e001
-from .fit import FitRequest, FitRunner, Workload, preview
+from .fit import FitRequest, FitRunner, Workload, compare_fit_reports, preview
 from .hardware import snapshot
 from .history import History
 from .leaderboard import (
@@ -37,6 +39,7 @@ from .profiler_export import (
     render_profiler_html,
     render_profiler_markdown,
 )
+from .recommend import DEFAULT_PRESETS_PATH, load_presets, recommend_plan
 from .runtime import now
 from .server import find_bench
 
@@ -288,6 +291,15 @@ def _cmd_diff(args) -> int:
         if not p1 or not p2:
             raise ValueError("未找到指定的硬件分析记录")
         diff = compare_profiles(p1, p2)
+    elif args.kind == "fit":
+        runner = FitRunner(ROOT, args.output, _resolve_bench(ROOT, args.bench))
+        try:
+            f1, f2 = runner.get(args.base_id), runner.get(args.target_id)
+        finally:
+            runner.close()
+        if not f1 or not f2:
+            raise ValueError("未找到指定的模型适配记录 F-*")
+        diff = compare_fit_reports(f1, f2)
     else:
         history = History(args.output)
         e1, e2 = history.get(args.base_id), history.get(args.target_id)
@@ -304,6 +316,25 @@ def _cmd_diff(args) -> int:
         for k, m in diff["metrics"].items():
             pct = f"{m['delta_pct']:+.1f}%" if m["delta_pct"] is not None else "—"
             print(f"  {k:28}: {m['base']} -> {m['target']} ({pct})")
+    elif args.kind == "fit":
+        print(f"  基准   : {diff['base_os']} / {diff['base_machine_id']}")
+        print(f"  目标   : {diff['target_os']} / {diff['target_machine_id']}")
+        if not diff["workload_match"]:
+            print(f"  注意：两次负载不一致（prompt/generation/repeats）：{diff['workload']}")
+        for row in diff["rows"]:
+            label = f"{row['name']} {row['quant'] or ''}".strip()
+            if not row["target"]:
+                print(f"  {label}: 仅基准有结果")
+                continue
+            parts = []
+            for phase, field, key in (("输入", "prefill_tps", "prefill"), ("生成", "decode_tps", "decode")):
+                bv, tv = row["base"][field], row["target"][field]
+                pct = (row["deltas_pct"] or {}).get(key)
+                if bv is not None and tv is not None:
+                    parts.append(f"{phase} {bv:.2f} -> {tv:.2f} t/s" + (f" ({pct:+.1f}%)" if pct is not None else ""))
+            print(f"  {label}: " + "；".join(parts))
+        for item in diff["only_target"]:
+            print(f"  {item['name']} {item['quant'] or ''}: 仅目标有结果")
     else:
         bp, bd = diff["best_prefill"], diff["best_decode"]
         p_pct = f" ({bp['delta_pct']:+.1f}%)" if bp["delta_pct"] is not None else ""
@@ -632,6 +663,216 @@ def _cmd_leaderboard(args) -> int:
     return 0
 
 
+def _local_ggufs(models_dir: Path) -> list[Path]:
+    return sorted(models_dir.rglob("*.gguf")) if models_dir.is_dir() else []
+
+
+def _cmd_recommend(args) -> int:
+    hw = snapshot()
+    bench = _resolve_bench(ROOT, args.bench)
+    caps = inspect_bench_capabilities(bench, ROOT, hw.get("gpus"))
+    models_dir = args.models_dir.resolve() if args.models_dir else (ROOT / "models")
+    plan = recommend_plan(
+        hw,
+        caps,
+        _local_ggufs(models_dir),
+        presets_path=DEFAULT_PRESETS_PATH,
+        device=args.device,
+        prompt=args.prompt,
+        generation=args.generation,
+        mirror=args.mirror,
+    )
+    if args.json:
+        print(json.dumps(plan, indent=2, ensure_ascii=False))
+        return 0
+    hp = plan["hardware_profile"]
+    wl = plan["recommended_workload"]
+    primary = plan.get("primary")
+    smoke = plan.get("smoke")
+    print("=== InferLab 服务器硬件画像与推荐配置 ===")
+    print(f"设备档位  : {hp['tier_label']}")
+    print(f"计算目标  : {hp['device']} · {hp['device_name']}")
+    if hp.get("vram_total_mib"):
+        print(f"显存      : 可用 {hp.get('vram_free_mib') or '—'} / 总计 {hp['vram_total_mib']} MiB")
+    print(f"系统内存  : 可用 {hp.get('ram_available_mib') or '—'} / 总计 {hp.get('ram_total_mib') or '—'} MiB")
+    print(f"推荐参数  : 设备 {wl['device']} · {wl['threads']} 线程 · GPU 卸载 {wl['gpu_layers']} 层 · 输入 {wl['prompt']} / 生成 {wl['generation']} tokens · {wl['repeats']} 轮")
+    if hp.get("backend_action"):
+        print(f"后端提示  : {hp['backend_action']}")
+    if primary:
+        st = "已就绪" if primary["downloaded"] else f"待下载 ({primary['size_mib']} MiB)"
+        print(f"推荐主力  : {primary['id']} · {primary['name']} {primary['quant']} [{st}] — {primary['reason']}")
+    if smoke and (not primary or smoke["id"] != primary["id"]):
+        st = "已就绪" if smoke["downloaded"] else f"待下载 ({smoke['size_mib']} MiB)"
+        print(f"基准锚点  : {smoke['id']} · {smoke['name']} {smoke['quant']} [{st}]")
+    print("\n全部可选预设：")
+    for c in plan["candidates"]:
+        mark = "★" if c.get("badge") == "推荐主力" else ("●" if c["fits"] else "×")
+        dl = "已下载" if c["downloaded"] else f"{c['size_mib']} MiB"
+        print(
+            f"  {mark} {c['id']:16.16}  {c['name']:22.22} {c['quant']:7.7}  "
+            f"RAM {c['estimate']['ram_mib']:5d} MiB  VRAM {c['estimate']['vram_mib']:5d} MiB  "
+            f"[{dl:9.9}]  {c['reason']}"
+        )
+    return 0
+
+
+def _cmd_download(args) -> int:
+    models_dir = (args.models_dir.resolve() if args.models_dir else (ROOT / "models"))
+    presets = {p["id"]: p for p in load_presets(DEFAULT_PRESETS_PATH)}
+    targets: list[dict] = []
+
+    if args.preset_ids:
+        for pid in args.preset_ids:
+            if pid not in presets:
+                raise ValueError(f"未找到模型预设 {pid}，可用：{', '.join(presets)}")
+            targets.append(presets[pid])
+    else:
+        hw = snapshot()
+        bench = _resolve_bench(ROOT, args.bench)
+        caps = inspect_bench_capabilities(bench, ROOT, hw.get("gpus"))
+        plan = recommend_plan(
+            hw, caps, _local_ggufs(models_dir),
+            presets_path=DEFAULT_PRESETS_PATH, device=args.device, mirror=args.mirror,
+        )
+        if args.smoke and plan.get("smoke"):
+            targets.append(presets[plan["smoke"]["id"]])
+        elif plan.get("primary"):
+            targets.append(presets[plan["primary"]["id"]])
+            if args.include_smoke and plan.get("smoke") and plan["smoke"]["id"] != plan["primary"]["id"]:
+                targets.append(presets[plan["smoke"]["id"]])
+
+    if not targets:
+        raise ValueError("未确定要下载的模型预设")
+
+    results = []
+    for item in targets:
+        last_print = [0.0]
+
+        def on_prog(info: dict):
+            if args.json:
+                return
+            t = time.monotonic()
+            if info["status"] == "completed" or t - last_print[0] >= 0.8:
+                last_print[0] = t
+                done_m = info["bytes_done"] / 2**20
+                tot_m = (info["bytes_total"] or 0) / 2**20
+                pct = f"{info['pct']:.1f}%" if info.get("pct") is not None else "—"
+                spd = f"{info['speed_mbps']:.1f} MB/s" if info.get("speed_mbps") else ""
+                print(f"  [{info['mirror']}] {item['filename']} {pct} ({done_m:.1f}/{tot_m:.1f} MiB) {spd}", flush=True)
+
+        if not args.json:
+            print(f"准备模型：{item['name']} {item['quant']} -> {models_dir / item['filename']}", flush=True)
+        res = download_preset(
+            item, models_dir, mirror=args.mirror, force=args.force, on_progress=on_prog,
+        )
+        results.append(res)
+
+    if args.json:
+        print(json.dumps(results, indent=2, ensure_ascii=False))
+    else:
+        for r in results:
+            tag = "已复用本地文件" if r["cached"] else f"下载完成 ({r['mirror']})"
+            print(f"OK [{tag}] {r['path']}")
+    return 0
+
+
+def _cmd_autopilot(args) -> int:
+    hw = snapshot()
+    bench = _resolve_bench(ROOT, args.bench)
+    models_dir = (args.models_dir.resolve() if args.models_dir else (ROOT / "models"))
+    local_paths = _local_ggufs(models_dir)
+
+    if args.dry_run:
+        caps = inspect_bench_capabilities(bench, ROOT, hw.get("gpus"))
+        plan = recommend_plan(
+            hw, caps, local_paths,
+            presets_path=DEFAULT_PRESETS_PATH,
+            device=args.device,
+            prompt=args.prompt,
+            generation=args.generation,
+            mirror=args.mirror,
+        )
+        if args.json:
+            print(json.dumps({"dry_run": True, "plan": plan}, indent=2, ensure_ascii=False))
+            return 0
+        hp = plan["hardware_profile"]
+        wl = plan["recommended_workload"]
+        print(f"[Dry-Run] 档位：{hp['tier_label']} · 设备：{wl['device']} · 线程：{wl['threads']} · 上下文：{wl['prompt']}/{wl['generation']}")
+        if plan.get("primary"):
+            p = plan["primary"]
+            p_status = "已下载" if p["downloaded"] else f"将下载 {p['size_mib']} MiB"
+            print(f"  主推模型：{p['id']} ({p['name']} {p['quant']}) · {p_status}")
+        if args.include_smoke and plan.get("smoke"):
+            s = plan["smoke"]
+            s_status = "已下载" if s["downloaded"] else f"将下载 {s['size_mib']} MiB"
+            print(f"  基准锚点：{s['id']} ({s['name']} {s['quant']}) · {s_status}")
+        return 0
+
+    req = AutopilotRequest(
+        preset_ids=args.presets or None,
+        include_smoke=args.include_smoke,
+        device=args.device,
+        prompt=args.prompt,
+        generation=args.generation,
+        threads=args.threads,
+        repeats=args.repeats,
+        mirror=args.mirror,
+        download=not args.no_download,
+        run_profile=args.profile,
+        publish=args.publish,
+    )
+    runner = AutopilotRunner(ROOT, args.output, models_dir, bench)
+    try:
+        key = runner.start(req, hw, local_paths)
+        if not args.json:
+            print(f"=== InferLab 服务器一键自检 {key} ===", flush=True)
+        last_msg = ""
+        while runner.active:
+            rec = runner.get(key)
+            if rec and not args.json:
+                dl_live = next((d for d in rec.get("downloads") or [] if d.get("status") == "downloading"), None)
+                if dl_live:
+                    msg = f"  [{dl_live.get('mirror')}] {dl_live['filename']} {dl_live.get('pct') or 0:.1f}% ({dl_live.get('speed_mbps') or 0:.1f} MB/s)"
+                else:
+                    msg = f"  阶段：{rec.get('stage')}"
+                if msg != last_msg:
+                    last_msg = msg
+                    print(msg, flush=True)
+            time.sleep(0.5)
+        final = runner.get(key)
+    except KeyboardInterrupt:
+        if runner.active:
+            runner.cancel(runner.active)
+        raise
+    finally:
+        runner.close()
+
+    if not final:
+        raise RuntimeError("无法读取自检报告")
+    if args.json:
+        print(json.dumps(final, indent=2, ensure_ascii=False))
+    else:
+        hp = final["hardware_profile"]
+        print(f"\n状态：{final['status']} · 档位：{hp['tier_label']} · 设备：{final['workload']['device']}")
+        for row in final.get("results") or []:
+            if row["status"] == "completed":
+                vram = f" · 显存 {row['peak_vram_mib']:.0f} MiB" if row.get("peak_vram_mib") else ""
+                ram = f"内存 {row['peak_ram_mib']:.0f} MiB" if row.get("peak_ram_mib") else ""
+                print(
+                    f"  ✓ {row['name']} {row['quant'] or ''} [{row['actual_device']}]  "
+                    f"Prefill {row['prefill_tps']:.1f} t/s  Decode {row['decode_tps']:.2f} t/s  {ram}{vram}"
+                )
+            else:
+                print(f"  × {row['name']} {row['quant'] or ''}  {row['status']} · {row.get('error') or ''}")
+        if final.get("fit_id"):
+            print(f"适配报告：{args.output / 'fit' / final['fit_id'] / 'report.json'}")
+        if final.get("published_ids"):
+            print(f"已发布排行榜条目：{', '.join(final['published_ids'])}")
+        if final.get("error"):
+            print(f"错误：{final['error']}")
+    return 0 if final["status"] == "completed" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="inferlab", description="InferLab 可重复本地 AI 性能实验与自动优化工具链")
     p.add_argument("--output", type=Path, default=ROOT / "results", help="结果根目录，默认 results")
@@ -667,8 +908,8 @@ def build_parser() -> argparse.ArgumentParser:
     sa.add_argument("--format", choices=("html", "md", "json"), default=None)
     sa.add_argument("--out", default=None)
 
-    sd = sub.add_parser("diff", help="对比两次硬件微基准或两次实验结果")
-    sd.add_argument("--kind", choices=("profile", "experiment"), required=True)
+    sd = sub.add_parser("diff", help="对比两次硬件微基准、两次实验结果或两次模型适配报告")
+    sd.add_argument("--kind", choices=("profile", "experiment", "fit"), required=True)
     sd.add_argument("base_id")
     sd.add_argument("target_id")
 
@@ -706,6 +947,37 @@ def build_parser() -> argparse.ArgumentParser:
     slb.add_argument("--export", dest="export_file", default=None, help="导出脱敏 JSON 分享包路径")
     slb.add_argument("--import", dest="import_file", default=None, help="导入跨机脱敏 JSON 分享包路径")
     slb.add_argument("--include-reference", action="store_true", help="导出时一并包含参考基准条目")
+
+    srec = sub.add_parser("recommend", help="根据当前服务器硬件自动推荐最适合的模型与推理参数")
+    srec.add_argument("--device", default="auto", help="auto / cpu / CUDA0 / Vulkan0")
+    srec.add_argument("--prompt", type=int, default=None, help="覆盖推荐输入长度")
+    srec.add_argument("--generation", type=int, default=None, help="覆盖推荐生成长度")
+    srec.add_argument("--mirror", default="auto", help="下载镜像源：auto / hf-mirror / huggingface / modelscope")
+    srec.add_argument("--models-dir", type=Path, default=None, help="模型存放目录，默认 models/")
+
+    sdl = sub.add_parser("download", help="下载指定预设模型或当前硬件默认推荐模型（支持断点续传与镜像切换）")
+    sdl.add_argument("preset_ids", nargs="*", help="模型预设 ID（留空则自动下载本机主推模型）")
+    sdl.add_argument("--device", default="auto", help="auto / cpu / CUDA0 / Vulkan0")
+    sdl.add_argument("--smoke", action="store_true", help="只下载轻量基准锚点模型（0.5B）")
+    sdl.add_argument("--include-smoke", action="store_true", help="下载主推模型同时附带基准锚点")
+    sdl.add_argument("--mirror", default="auto", help="auto / hf-mirror / huggingface / modelscope / 自定义URL")
+    sdl.add_argument("--models-dir", type=Path, default=None, help="模型存放目录，默认 models/")
+    sdl.add_argument("--force", action="store_true", help="强制重新下载")
+
+    sap = sub.add_parser("autopilot", help="新服务器一键自检：硬件识别 -> 自动推荐 -> 下载默认模型 -> 性能检验")
+    sap.add_argument("--presets", nargs="+", default=None, help="手动指定要下载并检验的预设 ID")
+    sap.add_argument("--include-smoke", action="store_true", help="附带 0.5B 基准锚点模型用于跨机对比")
+    sap.add_argument("--device", default="auto", help="auto / cpu / CUDA0 / Vulkan0")
+    sap.add_argument("--prompt", type=int, default=None, help="输入 tokens（留空按硬件档位自动选择）")
+    sap.add_argument("--generation", type=int, default=None, help="生成 tokens（留空按硬件档位自动选择）")
+    sap.add_argument("--threads", type=int, default=None, help="CPU 线程数（留空自动推荐）")
+    sap.add_argument("--repeats", type=int, default=3, help="每项重复测速次数，默认 3")
+    sap.add_argument("--mirror", default="auto", help="auto / hf-mirror / huggingface / modelscope / 自定义URL")
+    sap.add_argument("--models-dir", type=Path, default=None, help="模型存放目录，默认 models/")
+    sap.add_argument("--no-download", action="store_true", help="不下载新模型，仅检验已存在的本地文件")
+    sap.add_argument("--profile", action="store_true", help="同时运行硬件微基准（带宽 / Cache / 算力）")
+    sap.add_argument("--publish", action="store_true", help="检验完成后自动脱敏发布到排行榜")
+    sap.add_argument("--dry-run", action="store_true", help="只输出推荐方案与待下载列表，不执行下载与测速")
     return p
 
 
@@ -724,6 +996,9 @@ def main(argv=None) -> int:
         "replay": _cmd_replay,
         "publish": _cmd_publish,
         "leaderboard": _cmd_leaderboard,
+        "recommend": _cmd_recommend,
+        "download": _cmd_download,
+        "autopilot": _cmd_autopilot,
     }
     try:
         return handlers[args.command](args)

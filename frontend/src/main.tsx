@@ -19,6 +19,7 @@ import {
   PanelLeft,
   Play,
   RefreshCw,
+  Rocket,
   SlidersHorizontal,
   Trophy,
   X,
@@ -45,8 +46,10 @@ import './style.css'
 import { Optimizer } from './Optimizer'
 import { Fit } from './Fit'
 import { Leaderboard } from './Leaderboard'
+import { ServerSetup } from './ServerSetup'
 
 const nav = [
+  ['autopilot', '服务器自检', Rocket],
   ['fit', '模型适配', ScanSearch],
   ['home', '性能概览', LayoutDashboard],
   ['hardware', '硬件信息', Cpu],
@@ -360,9 +363,14 @@ function App() {
     return () => window.removeEventListener('hashchange', handle)
   }, [])
   useEffect(() => {
-    const timer = window.setInterval(sync, tasks.length || data.tuning || data.profiling || data.fitting ? 1600 : 12000)
+    const timer = window.setInterval(
+      sync,
+      tasks.length || data.tuning || data.profiling || data.fitting || data.autopiloting || (data.downloading?.length || 0) > 0
+        ? 1600
+        : 12000,
+    )
     return () => clearInterval(timer)
-  }, [tasks.length, data.tuning, data.profiling, data.fitting])
+  }, [tasks.length, data.tuning, data.profiling, data.fitting, data.autopiloting, data.downloading?.length])
   const max = hw?.logical_threads || 8
   const defaults = {
     model: data.models[0]?.path || '',
@@ -398,8 +406,8 @@ function App() {
         <nav>
           {nav.map(([key, label, Icon]) => (
             <div key={key}>
-              {(key === 'fit' || key === 'benchmark') && (
-                <div className="nav-label">{key === 'fit' ? '工作台' : '实验管理'}</div>
+              {(key === 'autopilot' || key === 'benchmark') && (
+                <div className="nav-label">{key === 'autopilot' ? '工作台' : '实验管理'}</div>
               )}
               <a
                 href={'#' + key}
@@ -529,10 +537,22 @@ function App() {
               正在测量硬件性能 <span>查看进度 →</span>
             </button>
           )}
-          {data.fitting && !(page === 'fit' && id === data.fitting) && (
+          {data.fitting && !(page === 'fit' && id === data.fitting) && !data.autopiloting && (
             <button className="banner row" onClick={() => goto('fit/' + data.fitting)}>
               <ScanSearch size={17} />模型适配实测中 <span>查看进度 →</span>
             </button>
+          )}
+          {data.autopiloting && page !== 'autopilot' && (
+            <button className="banner row" onClick={() => goto('autopilot')}>
+              <Rocket size={17} />服务器一键自检进行中 <span>查看进度 →</span>
+            </button>
+          )}
+          {page === 'autopilot' && (
+            <ServerSetup
+              blocked={!!tasks.length || !!data.profiling || !!data.tuning || !!data.fitting}
+              activeId={data.autopiloting}
+              refreshState={sync}
+            />
           )}
           {page === 'fit' && ready && (hw || hwError) && (
             <Fit
@@ -540,7 +560,7 @@ function App() {
               id={id}
               data={data}
               hardware={hw}
-              blocked={!!tasks.length || !!data.profiling || !!data.tuning || !!data.fitting}
+              blocked={!!tasks.length || !!data.profiling || !!data.tuning || !!data.fitting || !!data.autopiloting}
               refresh={sync}
             />
           )}
@@ -621,7 +641,7 @@ function App() {
               initialExpId={id ? decodeURIComponent(id) : undefined}
               hardware={hw}
               capabilities={caps}
-              benchBusy={tasks.length > 0 || !!data.tuning || !!data.fitting}
+              benchBusy={tasks.length > 0 || !!data.tuning || !!data.fitting || !!data.autopiloting}
               onRunBench={() => run()}
             />
           )}
@@ -632,7 +652,7 @@ function App() {
               caps={caps}
               id={id}
               refresh={sync}
-              blocked={!!tasks.length || !!data.profiling || !!data.fitting}
+              blocked={!!tasks.length || !!data.profiling || !!data.fitting || !!data.autopiloting}
               running={data.tuning}
             />
           )}
