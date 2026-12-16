@@ -165,7 +165,7 @@ class MemoryAndCapabilitiesTests(unittest.TestCase):
 
             with patch("backend.capabilities._run_quick", side_effect=[
                 (0, "Available devices:\n  (none)\n",
-                 "load_backend: loaded CPU backend from C:\\tools\\ggml-cpu-alderlake.dll\n"),
+                 "load_backend: loaded CPU backend from C:/tools/ggml-cpu-alderlake.dll\n"),
                 (0, help_out, ""),
             ]):
                 cap = inspect_bench_capabilities(
@@ -178,7 +178,7 @@ class MemoryAndCapabilitiesTests(unittest.TestCase):
 
             with patch("backend.capabilities._run_quick", side_effect=[
                 (0, "Available devices:\n  CUDA0: NVIDIA GeForce RTX 3060 (6144 MiB)\n",
-                 "load_backend: loaded CUDA backend from C:\\tools\\ggml-cuda.dll\n"),
+                 "load_backend: loaded CUDA backend from C:/tools/ggml-cuda.dll\n"),
                 (0, help_out, ""),
             ]):
                 cap_gpu = inspect_bench_capabilities(bench, root, gpus=[])

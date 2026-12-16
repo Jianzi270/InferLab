@@ -237,3 +237,71 @@ class FitRunner:
     def close(self):
         self._cancel.set()
         self._pool.shutdown(wait=True)
+
+
+def _fit_brief(row: dict) -> dict:
+    prefill = row.get("prefill") or {}
+    decode = row.get("decode") or {}
+    return {
+        "device": row.get("actual_device"),
+        "prefill_tps": prefill.get("median"),
+        "decode_tps": decode.get("median"),
+        "prefill_range": [prefill.get("min"), prefill.get("max")] if prefill else None,
+        "decode_range": [decode.get("min"), decode.get("max")] if decode else None,
+        "peak_mib": row.get("peak_mib"),
+        "vram_peak_mib": row.get("vram_peak_mib"),
+        "verified": bool(row.get("verified")),
+        "done": row.get("done"),
+    }
+
+
+def compare_fit_reports(base: dict, target: dict) -> dict:
+    """Compare completed rows of two F-* reports, e.g. laptop vs server for the same model and workload."""
+    def rows_by_key(report):
+        index = {}
+        for row in report.get("rows") or []:
+            if row.get("status") != "completed":
+                continue
+            key = row.get("sha256") or f"{row.get('name')}|{row.get('quant')}"
+            index[key] = row
+        return index
+
+    def workload(report):
+        cfg = report.get("config") or {}
+        return {k: cfg.get(k) for k in ("prompt", "generation", "threads", "repeats", "device")}
+
+    b_index, t_index = rows_by_key(base), rows_by_key(target)
+    bw, tw = workload(base), workload(target)
+    match = {k: bw.get(k) == tw.get(k) for k in ("prompt", "generation", "repeats")}
+    rows = []
+    for key, b in b_index.items():
+        t = t_index.get(key)
+        b_brief = _fit_brief(b)
+        t_brief = _fit_brief(t) if t else None
+        entry = {
+            "name": b.get("name"), "quant": b.get("quant"), "sha256": b.get("sha256"),
+            "base": b_brief, "target": t_brief, "deltas_pct": None,
+            "delta_peak_mib": None, "delta_vram_peak_mib": None,
+        }
+        if t_brief:
+            deltas = {}
+            for phase, field in (("prefill", "prefill_tps"), ("decode", "decode_tps")):
+                bv, tv = b_brief[field], t_brief[field]
+                deltas[phase] = round((tv - bv) / bv * 100.0, 2) if bv and tv is not None else None
+            entry["deltas_pct"] = deltas
+            for field in ("peak_mib", "vram_peak_mib"):
+                bv, tv = b_brief[field], t_brief[field]
+                entry["delta_" + field] = round(tv - bv, 1) if bv is not None and tv is not None else None
+        rows.append(entry)
+    return {
+        "base_id": base.get("id"), "target_id": target.get("id"),
+        "base_os": base.get("os"), "target_os": target.get("os"),
+        "base_machine_id": base.get("machine_id"), "target_machine_id": target.get("machine_id"),
+        "workload": {"base": bw, "target": tw, "match": match},
+        "workload_match": all(match.values()),
+        "rows": rows,
+        "only_base": [{"name": b.get("name"), "quant": b.get("quant")}
+                      for k, b in b_index.items() if k not in t_index],
+        "only_target": [{"name": t.get("name"), "quant": t.get("quant")}
+                        for k, t in t_index.items() if k not in b_index],
+    }

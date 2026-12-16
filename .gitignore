@@ -1,5 +1,7 @@
 # Local models and experiment data
 *.gguf
+*.gguf.part
+*.gguf.lock
 /results/
 /.tools/
 /core/bin/

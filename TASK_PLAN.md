@@ -54,6 +54,16 @@ P0-1 至 P0-5 已完成。双击 [Start-InferLab.cmd](Start-InferLab.cmd) 进入
 
 长期目标是把测量后端从 llama.cpp 换成自研 TinyInfer，现阶段仍保留 llama.cpp；该方向当前暂缓，先完成服务器适配。后端解耦的接口、耦合点和 TinyInfer 分步路线见 [后端解耦与 TinyInfer 路线](docs/backend-strategy.md)。
 
-拿到租用服务器的系统和 GPU 配置后，再做 Linux 无桌面启动、对应 GPU 后端和显存采集适配。验收时把同一份测试配置带到服务器上，先用相同模型和负载核对报告，再测笔记本放不下的模型。服务器独有的测试单独展示。
+2026-12-16 进展：不依赖租用服务器的部分已实现并在 WSL Ubuntu 24.04 验证。
 
-本轮保留已有硬件分析和自动调优功能，暂不扩展。自动挑选或自动下载模型、模型质量评测、训练与微调、多卡调度、并发压测和公网服务均不在本轮范围内；一键部署只在显式指定模型地址时拉取。
+- Linux 平台采集（CPU、内存规格、GPU 提示）与原生探针 Linux 拓扑；
+- `./inferlab.sh bootstrap`：按驱动/硬件自动选 CPU / Vulkan / CUDA 12.8 / 13.5，安装固定版本 llama.cpp b12977（SHA-256 校验）、依赖与探针，并跑 `doctor` / `recommend` / `fit --preview` 自检；支持 `--offline --from` 离线包与 GitHub 镜像；
+- `recommend` / `download` / `autopilot`：硬件档位推荐模型与参数，断点续传 + 镜像回退 + 大小/SHA-256 校验下载，自动实测并脱敏入榜；`--include-smoke` 附带 0.5B 跨机锚点；
+- `start-server.sh` 与远程访问：默认只监听 127.0.0.1；远程需显式 `--allow-remote`，Host/Origin 按白名单校验（无内置账号鉴权，建议 SSH 隧道）；
+- 跨机核对：`fit --config` 按原配置换机复跑、`diff --kind fit` 比较两份报告、模型 SHA-256 与 `machine_id`；`leaderboard --export/--import` 跨机合并。
+
+WSL 上 CPU 与 CUDA 12.8 两条路径均跑通（Qwen2.5-0.5B Q4_K_M：CPU 约 58 t/s、CUDA0 约 231–304 t/s 生成），172 项测试通过。详细记录、支持范围和已知限制见 [服务器适配与一键部署计划](docs/server-adaptation.md)。
+
+尚未完成（等服务器租用）：M5 真机验收——服务器 GPU 后端与显存采集、同模型同负载报告核对、笔记本放不下的模型（14B / 32B / 70B）、资源不足/超时等失败场景、服务器独有测试展示、排行榜发布与导入。
+
+本轮保留已有硬件分析和自动调优功能，暂不扩展。模型质量评测、训练与微调、多卡调度、并发压测和公网服务均不在本轮范围内；远程访问只面向可信网络的显式 `--allow-remote`，不提供公网账号服务。

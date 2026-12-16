@@ -14,6 +14,7 @@ from threading import Event
 from unittest.mock import patch
 
 from backend.cli import main
+from backend.fit import compare_fit_reports
 from backend.server import create_app
 
 WEB_TESTS = find_spec("httpx") or find_spec("httpx2")
@@ -179,3 +180,58 @@ class FitTests(unittest.TestCase):
             self.assertEqual(main(args + ["fit", "--preview", "--config", str(report),
                                           "--models", str(self.bad)]), 0)
         self.assertEqual(json.loads(out.getvalue())["candidates"][0]["path"], str(self.bad))
+
+
+class FitCompareTests(unittest.TestCase):
+    def _report(self, rid, os_name, machine, decode, prefill=150.0, extra=False):
+        rows = [{
+            "name": "Model A", "quant": "Q4_K_M", "sha256": "abc123", "status": "completed",
+            "actual_device": "Vulkan0" if os_name == "Windows" else "CUDA0",
+            "verified": True, "done": 3, "peak_mib": 600.0, "vram_peak_mib": 500.0,
+            "prefill": {"min": prefill - 1, "median": prefill, "max": prefill + 1},
+            "decode": {"min": decode - 1, "median": decode, "max": decode + 1},
+        }]
+        if extra:
+            rows.append({
+                "name": "Model B", "quant": "Q5_K_M", "sha256": "def456", "status": "completed",
+                "actual_device": "CUDA0", "verified": True, "done": 3,
+                "prefill": {"min": 90.0, "median": 100.0, "max": 110.0},
+                "decode": {"min": 40.0, "median": 50.0, "max": 60.0},
+            })
+        device = "Vulkan0" if os_name == "Windows" else "CUDA0"
+        return {
+            "id": rid, "os": os_name, "machine_id": machine,
+            "config": {"prompt": 512, "generation": 128, "threads": 8, "repeats": 3, "device": device},
+            "rows": rows,
+        }
+
+    def test_compare_fit_reports_by_sha_and_workload(self):
+        base = self._report("F-1", "Windows 11", "laptop", 60.0)
+        target = self._report("F-2", "Linux", "server", 75.0, prefill=200.0, extra=True)
+        diff = compare_fit_reports(base, target)
+        self.assertTrue(diff["workload_match"])
+        row = diff["rows"][0]
+        self.assertEqual(row["sha256"], "abc123")
+        self.assertEqual(row["deltas_pct"]["decode"], 25.0)
+        self.assertEqual(row["deltas_pct"]["prefill"], 33.33)
+        self.assertEqual(row["target"]["device"], "CUDA0")
+        self.assertEqual(len(diff["only_target"]), 1)
+        self.assertEqual(diff["only_target"][0]["name"], "Model B")
+
+        mismatched = self._report("F-3", "Linux", "server", 75.0)
+        mismatched["config"]["generation"] = 64
+        self.assertFalse(compare_fit_reports(base, mismatched)["workload_match"])
+
+    def test_cli_diff_fit(self):
+        base = self._report("F-20261216-100000-000001", "Windows 11", "laptop", 60.0)
+        target = self._report("F-20261216-110000-000002", "Linux", "server", 75.0, prefill=200.0)
+        reports = {base["id"]: base, target["id"]: target}
+        with patch("backend.cli.FitRunner") as runner_cls:
+            runner_cls.return_value.get.side_effect = lambda key: reports.get(key)
+            with redirect_stdout(io.StringIO()) as out:
+                code = main(["--output", str(Path(tempfile.gettempdir())), "diff", "--kind", "fit",
+                             base["id"], target["id"]])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("输入 150.00 -> 200.00 t/s", text)
+        self.assertIn("生成 60.00 -> 75.00 t/s (+25.0%)", text)
