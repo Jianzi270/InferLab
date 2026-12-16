@@ -21,6 +21,8 @@
 
 **「一键」的判定标准**：Ubuntu 22.04 / 24.04 x64、NVIDIA 驱动已就绪、能访问 GitHub 或镜像、有 sudo 的机器上，克隆仓库后执行一次 `./inferlab.sh bootstrap`，能到达「`doctor` 通过、`profile` 出数据、`fit --preview` 可用」；失败时明确列出缺什么、怎么补，不留下半装状态。
 
+**后端策略**：长期目标是把测量后端从 llama.cpp 换成自研 TinyInfer，现阶段 llama.cpp 仍作为参考实现。这份计划按「引擎可插拔」设计：`bootstrap` 与配置不绑定 `llama-bench`，llama.cpp 先作为参考包安装，TinyInfer 就绪后从源码构建。接口、耦合点和分步路线见 [后端解耦与 TinyInfer 路线](backend-strategy.md)。
+
 `llama.cpp` b12977 的官方发布包已覆盖 Ubuntu x64 的 CPU、Vulkan、CUDA 12.8、CUDA 13.5（含单独的 cudart 运行库包）、ROCm 10.0、OpenVINO、SYCL，以及 Ubuntu arm64 的 CPU、Vulkan、CUDA 13。CUDA 一键部署有现成二进制可用，不需要在服务器上源码编译（驱动仍由宿主提供）。其他发行版能否直接用这些包要以实测为准；不行时回退到 Vulkan / CPU，或源码编译。
 
 ## 2. 支持矩阵
@@ -60,7 +62,7 @@
 
 1. **探测**：OS、架构、glibc、CPU、内存、磁盘、GPU、驱动、CUDA、权限、Python、g++、网络、已有安装。
 2. **生成计划**：后端、缺失依赖、待下载文件（大小 / SHA-256）、模型、写入路径。`--dry-run` 停在这里。
-3. **安装**：优先用户态（venv + pip）；仅缺 Python venv 或 g++ 且允许时才用系统包管理器。`llama-bench` 解压到 `.tools/<版本-后端>/`，探针编译到 `core/bin/`。
+3. **安装**：优先用户态（venv + pip）；仅缺 Python venv 或 g++ 且允许时才用系统包管理器。参考引擎 llama.cpp 解压到 `.tools/<版本-后端>/`，探针编译到 `core/bin/`；TinyInfer 接入后改为从仓库源码构建。
 4. **模型（可选）**：下到 `models/`，校验大小与 SHA-256，检查磁盘余量；已存在且哈希正确则跳过。
 5. **配置**：写机器级配置（模型目录、后端、输出目录、镜像），不写死路径，不覆盖已有配置。
 6. **自检**：`doctor` → `profile --mode quick` → `fit --preview` → 可选 0.5B 冒烟测试（提供模型时）。
@@ -133,3 +135,4 @@ ssh -L 8765:127.0.0.1:8765 user@server
 - 服务器规格、系统、GPU、驱动/CUDA 版本，以及是否允许 SSH。
 - 是否接受 Docker 兜底方案。
 - 首轮要测的模型清单（7B / 14B / 32B / 70B）以及模型来源与 GitHub / HuggingFace 可达性。
+- 后端切换节奏：llama.cpp 与 TinyInfer 是否要同时装在一台服务器上做同条件对比；`--backend auto` 的默认选择规则。

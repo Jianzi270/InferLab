@@ -55,6 +55,11 @@ Windows 使用 `.\inferlab.cmd`，Linux/macOS 使用 `./inferlab.sh`（均支持
 .\inferlab.cmd leaderboard --import server-bench.json
 ```
 
+## 规划
+
+- 服务器适配与一键部署：[docs/server-adaptation.md](docs/server-adaptation.md)
+- 后端解耦与 TinyInfer 路线：[docs/backend-strategy.md](docs/backend-strategy.md)
+
 ## 开发与测试
 
 ```powershell
