@@ -52,7 +52,7 @@ P0-1 至 P0-5 已完成。双击 [Start-InferLab.cmd](Start-InferLab.cmd) 进入
 
 服务器尚未租用。目标是在支持范围内的服务器上用一条命令完成环境识别、后端选择、依赖与 `llama-bench` 安装、探针编译和自检，再沿用同一份测试配置完成实测。支持范围、当前缺口、里程碑与验收见 [服务器适配与一键部署计划](docs/server-adaptation.md)。
 
-长期目标是把测量后端从 llama.cpp 换成自研 TinyInfer，现阶段仍保留 llama.cpp 作为参考实现。后端解耦的接口、耦合点和 TinyInfer 分步路线见 [后端解耦与 TinyInfer 路线](docs/backend-strategy.md)。
+长期目标是把测量后端从 llama.cpp 换成自研 TinyInfer，现阶段仍保留 llama.cpp；该方向当前暂缓，先完成服务器适配。后端解耦的接口、耦合点和 TinyInfer 分步路线见 [后端解耦与 TinyInfer 路线](docs/backend-strategy.md)。
 
 拿到租用服务器的系统和 GPU 配置后，再做 Linux 无桌面启动、对应 GPU 后端和显存采集适配。验收时把同一份测试配置带到服务器上，先用相同模型和负载核对报告，再测笔记本放不下的模型。服务器独有的测试单独展示。
 

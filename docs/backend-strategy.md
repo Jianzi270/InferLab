@@ -1,6 +1,6 @@
 # 后端解耦与 TinyInfer 路线
 
-- 状态：草案，2026-12-16
+- 状态：草案，2026-12-16；**暂缓**（同日决定先完成服务器适配，本文保留供后续启用）
 - 目标：最终把测量后端从 llama.cpp 换成自研 TinyInfer；现阶段继续用 llama.cpp 作为参考实现。
 - 关联：[InferLab.md](../InferLab.md) 第 5–6 节、[TASK_PLAN.md](../TASK_PLAN.md)、[服务器适配与一键部署计划](server-adaptation.md)
 
@@ -125,3 +125,7 @@ recommend(record) -> dict          # 复测命令、服务参数（可选，引�
 - 先做 CPU，还是必须带 GPU？
 - llama.cpp 是否一直保留为默认后端，直到 TinyInfer 在约定负载上达标？达标标准怎么定？
 - 分词器是否自研 BPE，还是先允许外部 tokenize？
+
+## 7. 暂缓说明
+
+2026-12-16：当前优先服务器适配，TinyInfer 方向暂缓。上面的待确认问题留到重启该方向时再回答；现有代码与后续排期不做与 TinyInfer 相关的改动。
