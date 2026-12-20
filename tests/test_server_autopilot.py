@@ -455,7 +455,10 @@ class AutopilotAndServerTests(unittest.TestCase):
                     downloader=fake_download,
                 )
                 try:
-                    key = runner.start(AutopilotRequest(preset_ids=["qwen2.5-0.5b-q4"], publish=True), hw, [])
+                    key = runner.start(
+                        AutopilotRequest(preset_ids=["qwen2.5-0.5b-q4"], batch=1024, ubatch=256, kv_cache="q8_0", publish=True),
+                        hw, [],
+                    )
                     deadline = time.monotonic() + 10
                     while runner.active and time.monotonic() < deadline:
                         time.sleep(0.05)
@@ -464,6 +467,9 @@ class AutopilotAndServerTests(unittest.TestCase):
                     runner.close()
 
             self.assertEqual(rec["status"], "completed")
+            self.assertEqual(rec["workload"]["batch"], 1024)
+            self.assertEqual(rec["workload"]["ubatch"], 256)
+            self.assertEqual(rec["workload"]["kv_cache"], "q8_0")
             self.assertEqual(rec["fit_id"], "F-20261216-120000-000001")
             self.assertEqual(len(rec["published_ids"]), 1)
             self.assertEqual(rec["results"][0]["decode_tps"], 490.0)
@@ -487,6 +493,16 @@ class ServerAutopilotApiTests(unittest.TestCase):
         bench = self.root / "llama-bench.exe"
         bench.touch()
         self.bench = bench
+        stack.enter_context(patch("backend.fit_catalog.psutil", None))
+        stack.enter_context(patch("backend.server.snapshot", return_value={
+            "cpu": "Test Server CPU",
+            "physical_cores": 8,
+            "logical_threads": 16,
+            "memory_bytes": 32 * 2**30,
+            "available_bytes": 24 * 2**30,
+            "gpus": [],
+            "os": "Linux-6.8",
+        }))
         self.app = create_app(root=self.root, bench=bench, output=self.root / "results", models=self.root / "models")
         self.client = stack.enter_context(TestClient(self.app, base_url="http://127.0.0.1:8765"))
         self.headers = {"X-InferLab": "1"}

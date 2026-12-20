@@ -95,6 +95,12 @@ export type GgufInfo = {
   total_params?: number
   active_params?: number
   weight_bytes: number
+  split_count?: number
+  estimated_tensor_sizes?: boolean
+  kv_layers?: number | null
+  kv_bytes_per_token?: Partial<Record<'f16' | 'q8_0' | 'q4_0', number>>
+  recurrent_bytes?: number | null
+  sliding_window?: number | null
   active_weight_bytes: number
   tied_embeddings?: boolean
   bits_per_weight?: number | null
@@ -104,6 +110,7 @@ export type GgufInfo = {
   head_count?: number | null
   head_count_kv?: number | null
   head_dim?: number | null
+  value_dim?: number | null
   context_length?: number | null
   vocab_size?: number | null
   expert_count?: number | null
@@ -199,6 +206,7 @@ export type ProfilerState = {
   }[]
 }
 export type ProfileAnalysis = {
+  workload?: CpuWorkload
   experiment_id: string
   profile_id: string | null
   profile_engine: string | null
@@ -347,7 +355,15 @@ export type ExperimentDiff = {
   }[]
   condition_diffs: { field: string; base: unknown; target: unknown }[]
 }
+export type CpuWorkload = {
+  prompt: number
+  generation: number
+  depth: number
+  batch: number
+  ubatch: number | null
+}
 export type Experiment = {
+  workload?: CpuWorkload
   id: string
   status: string
   started: string
@@ -359,7 +375,14 @@ export type Experiment = {
   peak_mib: number | null
   error: string | null
   summary: Summary[]
-  backend: { build_number?: number; build_commit?: string; model_type?: string; backends?: string }
+  backend: {
+    build_number?: number
+    build_commit?: string
+    model_type?: string
+    backends?: string
+    n_batch?: number
+    n_ubatch?: number
+  }
 }
 export type Detail = Experiment & {
   environment: Hardware
@@ -374,6 +397,9 @@ export type Detail = Experiment & {
   runs: { id: string; argv: string[]; status: string; error?: string; exit_code: number | null }[]
 }
 export type Job = {
+  partial?: boolean
+  code?: string
+  progress?: string
   id: string
   status: string
   model: string
@@ -420,6 +446,8 @@ export type LeaderboardEntry = {
   workload: {
     prompt: number
     generation: number
+    depth?: number
+    ubatch?: number | null
     threads: number | null
     batch: number | null
     kv_cache: string
@@ -508,6 +536,7 @@ export type RecommendationPlan = {
     timeout: number
     gpu_layers: number
     batch: number
+    ubatch?: number | null
     kv_cache: string
   }
   primary: PresetCandidate | null
@@ -581,7 +610,30 @@ export type AutopilotSummary = {
   results: AutopilotResultRow[]
   error: string | null
 }
+export const benchmarkNames: Record<string, string> = {
+  E001: 'CPU 线程扩展', E002: 'GPU 标准推理', E003: 'GPU 卸载层数',
+  E004: 'Batch 扫描', E005: '上下文长度', E006: '多用户并发', E007: '多卡扩展',
+}
+export type CenterRecord = {
+  id: string
+  code: string
+  status: string
+  started: string
+  ended: string | null
+  model: string
+  model_bytes: number
+  device: string
+  threads: number
+  prefill: number | null
+  decode: number | null
+  peak_mib: number | null
+  error: string | null
+  partial: boolean
+}
 export type State = {
+  benchmarks?: CenterRecord[]
+  profiling?: boolean
+  tuning?: string | null
   fitting?: string | null
   autopiloting?: string | null
   downloading?: string[]

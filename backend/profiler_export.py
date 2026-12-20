@@ -6,6 +6,8 @@ from datetime import datetime
 from html import escape
 from pathlib import PureWindowsPath
 
+from .bench import CpuWorkload
+
 _STYLE = """
 *{box-sizing:border-box}
 :root{--ink:#111d32;--line:#dce3eb;--muted:#546579;--accent:#514bdd;--teal:#087e75}
@@ -54,6 +56,12 @@ def _clean_model_name(raw: str | None) -> str:
     return PureWindowsPath(raw).name
 
 
+def _workload_summary(analysis):
+    workload = CpuWorkload(**analysis.get("workload", {}))
+    return (f"输入 {workload.prompt} token · 生成 {workload.generation} token · 预填深度 {workload.depth} token"
+            f" · Batch {workload.batch} · 微批 {workload.microbatch}")
+
+
 def render_profiler_markdown(analysis: dict, profile: dict | None = None) -> str:
     """Generate a sanitized Markdown technical report for Phase 2 Profiler analysis."""
     c = analysis["ceiling_comparison"]
@@ -64,6 +72,7 @@ def render_profiler_markdown(analysis: dict, profile: dict | None = None) -> str
         f"# InferLab 性能分析报告 · {analysis['experiment_id']}",
         "",
         f"- **模型**：`{_clean_model_name(m.get('name'))}` ({m.get('quant_type') or 'GGUF'})",
+        f"- **负载** {_workload_summary(analysis)}",
         f"- **硬件微基准**：`{analysis.get('profile_id') or '未运行'}` ({analysis.get('profile_engine') or '—'})",
         f"- **主要瓶颈**：**{b['primary_label']}**",
         "",
@@ -191,6 +200,7 @@ def render_profiler_html(analysis: dict, profile: dict | None = None) -> str:
 <body><main>
 <header><strong>Infer<span>Lab</span></strong><span>Phase 2 Profiler · {escape(analysis['experiment_id'])}</span></header>
 <h1>性能分析与 Roofline 诊断报告</h1>
+<p>{_workload_summary(analysis)}</p>
 <p>模型：{escape(_clean_model_name(m.get('name')))} · {escape(str(m.get('quant_type') or 'GGUF'))} · 微基准：{escape(str(analysis.get('profile_id') or '未运行'))}</p>
 <section class="grid">
   <div class="card">
@@ -251,10 +261,18 @@ def render_optimization_markdown(record: dict) -> str:
         q = (models.get(cfg["model"]) or {}).get("quant_type") or _clean_model_name(cfg["model"])
         return f"{q} · {cfg['threads']}T · GPU {cfg['gpu_layers']} 层 · 批 {cfg['batch']} · KV {cfg['kv_cache'].upper()}"
 
+    workload_bits = [
+        f"输入 {s.get('prompt', 512)} token",
+        f"生成 {s.get('generation', 128)} token",
+        f"预填深度 {s.get('depth', 0)} token",
+    ]
+    if s.get("ubatch") is not None:
+        workload_bits.append(f"微批 {s['ubatch']}")
     lines = [
         f"# InferLab 自动调优报告 · {record['id']}",
         "",
         f"- **状态**：{record.get('status')} · **策略**：`{strategy}` · **优化目标**：`{obj}` ({unit})",
+        f"- **推理负载**：{' · '.join(workload_bits)}",
         f"- **组合空间**：{record.get('space')} 组 · **初筛**：{len(cands)} 组 · **独立复测**：{s.get('repeats')} 轮（ABBA 交替）",
         f"- **推荐配置**：**{winner['id']}**（{cfg_text(winner)}）" if winner else "- **推荐配置**：无合格配置",
         f"- **相对基线（C01）提升**：**{_fmt(res.get('gain_pct'), 1, '%')}**",
@@ -369,6 +387,10 @@ def render_optimization_html(record: dict) -> str:
         if res.get("overlaps") else ""
     )
 
+    workload_line = (
+        f"输入 {s.get('prompt', 512)} / 生成 {s.get('generation', 128)} token · 预填深度 {s.get('depth', 0)}"
+        + (f" · 微批 {s['ubatch']}" if s.get("ubatch") is not None else "")
+    )
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -378,7 +400,7 @@ def render_optimization_html(record: dict) -> str:
 <body><main>
 <header><strong>Infer<span>Lab</span></strong><span>Phase 3 Optimizer · {escape(record['id'])} · {escape(started)}</span></header>
 <div class="row"><h1>自动调优实验报告</h1><span class="badge {badge_cls}">相对基线提升 {_fmt(gain, 1, '%')}</span></div>
-<p>策略：{escape(str(s.get('strategy', 'screen')))} · 目标：{escape(obj)} ({unit}) · 空间 {record.get('space')} 组 · 初筛 {len(cands)} 组 · 独立复测 {s.get('repeats')} 轮</p>
+<p>策略：{escape(str(s.get('strategy', 'screen')))} · 目标：{escape(obj)} ({unit}) · 空间 {record.get('space')} 组 · 初筛 {len(cands)} 组 · 独立复测 {s.get('repeats')} 轮 · {escape(workload_line)}</p>
 <section class="grid">
   <div class="card">
     <h2>推荐最优配置 {escape(winner['id']) if winner else ''}</h2>

@@ -8,7 +8,7 @@ from concurrent.futures import CancelledError
 from pathlib import Path
 from threading import Event
 
-from .bench import DECODE, PHASES, PREFILL, check_model
+from .bench import DECODE, PREFILL, check_model
 from .runtime import execute
 
 
@@ -21,7 +21,23 @@ def _command(bench, config, flags):
     for field in ("threads", "batch", "gpu_layers"):
         if type(config[field]) is not int or config[field] < (0 if field == "gpu_layers" else 1):
             raise ValueError(f"无效参数 {field}")
+    prompt = config.get("prompt", PREFILL)
+    generation = config.get("generation", DECODE)
+    depth = config.get("depth", 0)
+    ubatch = config.get("ubatch")
+    if type(prompt) is not int or not 1 <= prompt <= 131072:
+        raise ValueError("输入长度应为 1–131072 之间的整数")
+    if type(generation) is not int or not 1 <= generation <= 32768:
+        raise ValueError("生成长度应为 1–32768 之间的整数")
+    if type(depth) is not int or not 0 <= depth <= 131072:
+        raise ValueError("预填上下文应为 0–131072 之间的整数")
+    if ubatch is not None and (type(ubatch) is not int or not 1 <= ubatch <= config["batch"]):
+        raise ValueError(f"微批大小应为 1–{config['batch']} 之间的整数")
     required = ["ngl", "batch", "json_output"]
+    if depth:
+        required.append("depth")
+    if ubatch is not None:
+        required.append("ubatch")
     if kv != "f16":
         required.extend(["cache_type_k", "cache_type_v", "flash_attn"])
     missing = [key for key in required if not flags.get(key)]
@@ -29,7 +45,11 @@ def _command(bench, config, flags):
         raise ValueError("llama-bench 缺少所需选项 " + ", ".join(missing))
     argv = [str(bench), "-m", str(model), "-t", str(config["threads"]),
             "-ngl", str(config["gpu_layers"]), "-b", str(config["batch"]),
-            "-p", str(PREFILL), "-n", str(DECODE), "-r", "1", "-o", "json"]
+            "-p", str(prompt), "-n", str(generation), "-r", "1", "-o", "json"]
+    if ubatch is not None:
+        argv.extend(["-ub", str(ubatch)])
+    if depth:
+        argv.extend(["-d", str(depth)])
     if config["gpu_layers"] == 0 and flags.get("device"):
         argv.extend(["-dev", "none"])
     if flags.get("cache_type_k"):
@@ -48,6 +68,9 @@ def _rates(raw, config, device_requested):
     expected = dict(n_threads=config["threads"], n_batch=config["batch"],
                     n_gpu_layers=config["gpu_layers"], type_k=config["kv_cache"],
                     type_v=config["kv_cache"])
+    prompt, generation = config.get("prompt", PREFILL), config.get("generation", DECODE)
+    phases = {(prompt, 0): "prefill", (0, generation): "decode"}
+    depth = config.get("depth", 0)
     rates = {}
     for row in rows:
         if not isinstance(row, dict):
@@ -65,9 +88,11 @@ def _rates(raw, config, device_requested):
             raise ValueError("CPU 测试没有按要求禁用 GPU 设备")
         if any(type(row.get(key)) is not int for key in ("n_prompt", "n_gen")):
             raise ValueError("缺少 n_prompt 或 n_gen")
-        phase = PHASES.get((row.get("n_prompt"), row.get("n_gen")))
-        if not phase or phase in rates or row.get("n_depth", 0) != 0:
-            raise ValueError(f"需要独立的 pp{PREFILL} 和 tg{DECODE} 结果")
+        if config.get("ubatch") and row.get("n_ubatch") != config["ubatch"]:
+            raise ValueError(f"无法确认实际微批为 {config['ubatch']}")
+        phase = phases.get((row.get("n_prompt"), row.get("n_gen")))
+        if not phase or phase in rates or type(row.get("n_depth", 0)) is not int or row.get("n_depth", 0) != depth:
+            raise ValueError(f"需要上下文深度 {depth} 的独立 pp{prompt} 和 tg{generation} 结果")
         values = row.get("samples_ts", [row.get("avg_ts")])
         if not isinstance(values, list) or len(values) != 1:
             raise ValueError("每阶段应仅有一次测量")

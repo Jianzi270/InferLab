@@ -6,6 +6,7 @@ import { SVGRenderer } from 'echarts/renderers'
 import { Copy, Download, FileCode2, FileText, Play, Square, Terminal, Trophy } from 'lucide-react'
 import { date, modelName } from './api'
 import { PublishButton } from './Leaderboard'
+import { MetricHelp } from './MetricDocs'
 import {
   caches,
   fmt,
@@ -39,12 +40,13 @@ function configuration(record: Search, row: Candidate) {
   ].join(' · ')
 }
 
-function serverFlags(row: Candidate) {
+function serverFlags(row: Candidate, ubatch?: number | null) {
   const c = row.config
   const parts = [
     `-t ${c.threads}`,
     `-ngl ${c.gpu_layers}`,
     `-b ${c.batch}`,
+    ...(ubatch != null ? [`-ub ${ubatch}`] : []),
     `-ctk ${c.kv_cache}`,
     `-ctv ${c.kv_cache}`,
   ]
@@ -200,7 +202,7 @@ export function TuneResults({
   const cmd = focus.samples[0]?.argv.map((a) => "'" + a.replaceAll("'", "''") + "'").join(' ')
   const command = cmd ? '& ' + cmd : ''
   const replayCmd = `.\\inferlab.cmd replay ${record.id}`
-  const winnerFlags = leader ? serverFlags(leader) : ''
+  const winnerFlags = leader ? serverFlags(leader, settings.ubatch) : ''
   const best = Math.max(0, ...candidates.map((c) => (c.validation?.eligible ? c.validation.score : 0)))
   const ranked = [...candidates].sort(
     (a, b) =>
@@ -285,7 +287,12 @@ export function TuneResults({
           组合空间 {record.space} 组 · 初筛 {candidates.length} 组 · 入围组各复测 {settings.repeats} 次（ABBA 交替）·{' '}
           {record.done} 次测量已结束
         </p>
-        <p>{settings.models.map(modelName).join('、')} · C01 为基线 · 固定输入 512、生成 128 tokens</p>
+        <p>
+          {settings.models.map(modelName).join('、')} · C01 为基线 · 输入 {settings.prompt ?? 512}、生成{' '}
+          {settings.generation ?? 128} tokens
+          {settings.depth ? ' · 预填上下文 ' + settings.depth + ' tokens' : ''}
+          {settings.ubatch != null ? ' · 微批 ' + settings.ubatch : ''}
+        </p>
         <p>
           进程内存上限 {settings.max_rss_mib ? settings.max_rss_mib + ' MiB' : '不限'} · 最低输入{' '}
           {settings.min_prefill ? settings.min_prefill + ' t/s' : '不限'} · 最低生成{' '}
@@ -371,13 +378,10 @@ export function TuneResults({
       {candidates.some((c) => c.screen || c.validation) && (
         <section className="card pad section-gap">
           <div className="row space wrap">
-            <div>
-              <h2>寻优轨迹与候选表现</h2>
-              <p>
-                按试验顺序展示各配置初筛得分、当前最优包络线与 ABBA 复测中位数
-                {strategy === 'bayesian' ? '（含高斯过程代理模型预测对比）' : ''}。
-              </p>
-            </div>
+            <h2 className="row">
+              寻优轨迹与候选表现
+              <MetricHelp id="bayesian_gp" />
+            </h2>
             <small>
               目标：{objectives[objective]} ({unit})
             </small>
@@ -530,10 +534,10 @@ export function TuneResults({
           </>
         )}
         <div className="row space">
-          <b>命令行一键复跑（可重复 Toolchain）</b>
+          <b>CLI 复跑命令</b>
           <code>{replayCmd}</code>
         </div>
-        <p>本机记录 · results/tuning/{record.id}/（含 search.json、trials.csv、replay_suite.json 与 raw/）</p>
+        <small>results/tuning/{record.id}</small>
       </div>
     </>
   )

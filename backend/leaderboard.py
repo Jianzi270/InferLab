@@ -47,6 +47,7 @@ QUANT_META: dict[str, dict] = {
 DEFAULT_PRICES_CNY: dict[str, float] = {
     "12th Gen Intel(R) Core(TM) i5-12500H": 1200,
     "Intel Core i7-14700K": 2600,
+    "Intel(R) Xeon(R) Platinum 8369B CPU @ 2.90GHz": 4200,
     "AMD Ryzen 7 7840HS": 1600,
     "AMD Ryzen 7 7800X3D": 2700,
     "AMD Ryzen 9 7950X": 3600,
@@ -59,6 +60,15 @@ DEFAULT_PRICES_CNY: dict[str, float] = {
     "NVIDIA GeForce RTX 4070 Super": 4600,
     "NVIDIA GeForce RTX 3090": 5500,
     "NVIDIA GeForce RTX 4090": 13500,
+    "NVIDIA T4": 4800,
+    "NVIDIA L4": 17500,
+    "NVIDIA A10": 16500,
+    "NVIDIA L40S": 62000,
+    "NVIDIA A100 40GB": 48000,
+    "NVIDIA A100 80GB": 88000,
+    "NVIDIA A100": 68000,
+    "NVIDIA H100 80GB": 195000,
+    "NVIDIA H100": 195000,
     "AMD Radeon RX 7800 XT": 3600,
     "Apple M4 Max GPU (40-Core)": 26000,
 }
@@ -128,14 +138,16 @@ def _normalize_model_name(raw_name: str | None, quant: str = "") -> str:
     if quant:
         base = re.sub(rf"[-_. ]*{re.escape(quant)}$", "", base, flags=re.I)
     base = re.sub(r"[-_. ]*(?:iq[1-4]_[a-z0-9]+|q[2-8](?:_k(?:_[sml])?|_[01k])|f16|fp16|bf16)$", "", base, flags=re.I)
+    base = re.sub(r"\s+", "-", base.strip())
+    base = re.sub(r"-{2,}", "-", base).strip("-")
     base = re.sub(r"^qwen(\d)", r"Qwen\1", base, flags=re.I)
-    base = re.sub(r"^llama[-_ ]?(\d)", r"Llama-\1", base, flags=re.I)
+    base = re.sub(r"^llama[-_]?(\d)", r"Llama-\1", base, flags=re.I)
     base = re.sub(r"^deepseek", "DeepSeek", base, flags=re.I)
     base = re.sub(r"^gemma", "Gemma", base, flags=re.I)
     base = re.sub(r"^mistral", "Mistral", base, flags=re.I)
-    base = re.sub(r"^phi[-_ ]?(\d)", r"Phi-\1", base, flags=re.I)
+    base = re.sub(r"^phi[-_]?(\d)", r"Phi-\1", base, flags=re.I)
     base = re.sub(r"-instruct\b", "-Instruct", base, flags=re.I)
-    base = re.sub(r"(\d+(?:\.\d+)?)b(?=[- ]|$)", r"\1B", base, flags=re.I)
+    base = re.sub(r"(\d+(?:\.\d+)?)b(?=-|$)", r"\1B", base, flags=re.I)
     return _clean_str(base, max_len=96, fallback="Unknown-Model")
 
 
@@ -176,11 +188,26 @@ def _lookup_price(device_name: str, explicit: float | None = None) -> float | No
         return round(float(explicit), 2)
     if device_name in DEFAULT_PRICES_CNY:
         return DEFAULT_PRICES_CNY[device_name]
-    low = device_name.lower()
+    low = device_name.strip().lower()
+    if not low:
+        return None
     for key, val in DEFAULT_PRICES_CNY.items():
-        if key.lower() in low or low in key.lower():
+        if key.lower() == low:
             return val
-    return None
+    # Pick the highest-overlap alphanumeric-boundary match in either direction
+    # (prevents A10 matching A100, and lets "RTX 4060 Ti" prefer "RTX 4060 Ti 16GB" over "RTX 4060").
+    best: tuple[tuple[int, int], float] | None = None
+    for key, val in DEFAULT_PRICES_CNY.items():
+        k_low = key.lower()
+        if re.search(rf"(?<![a-z0-9]){re.escape(k_low)}(?![a-z0-9])", low):
+            rank = (len(k_low), -abs(len(k_low) - len(low)))
+        elif re.search(rf"(?<![a-z0-9]){re.escape(low)}(?![a-z0-9])", k_low):
+            rank = (len(low), -abs(len(k_low) - len(low)))
+        else:
+            continue
+        if best is None or rank > best[0]:
+            best = (rank, val)
+    return best[1] if best is not None else None
 
 
 def _fingerprint(entry: dict) -> str:
@@ -241,7 +268,7 @@ def sanitize_entry(raw: dict, *, force_source: str | None = None) -> dict:
         source = "imported"
 
     source_type = raw.get("source_type")
-    if source_type not in ("fit", "e001", "tuning", "external"):
+    if source_type not in ("fit", "e001", "tuning", "gpu", "external"):
         source_type = "external"
 
     source_id = _clean_opt_str(raw.get("source_id"), max_len=64) or ""
@@ -287,6 +314,8 @@ def sanitize_entry(raw: dict, *, force_source: str | None = None) -> dict:
             "generation": int(wl_in["generation"]) if _positive(wl_in.get("generation")) else 128,
             "threads": int(wl_in["threads"]) if _positive(wl_in.get("threads")) else None,
             "batch": int(wl_in["batch"]) if _positive(wl_in.get("batch")) else None,
+            "ubatch": int(wl_in["ubatch"]) if _positive(wl_in.get("ubatch")) else None,
+            "depth": int(wl_in["depth"]) if _positive(wl_in.get("depth")) else 0,
             "kv_cache": _clean_str(wl_in.get("kv_cache") or "f16", max_len=16, fallback="f16").lower(),
             "gpu_layers": int(wl_in["gpu_layers"]) if _nonneg(wl_in.get("gpu_layers")) is not None else (0 if device_type == "cpu" else 999),
         },
@@ -378,8 +407,9 @@ def extract_from_fit(
                 "prompt": cfg.get("prompt", 512),
                 "generation": cfg.get("generation", 128),
                 "threads": bk.get("n_threads") or cfg.get("threads"),
-                "batch": bk.get("n_batch") or 512,
-                "kv_cache": bk.get("type_k") or "f16",
+                "batch": bk.get("n_batch") or cfg.get("batch") or 512,
+                "ubatch": bk.get("n_ubatch") or cfg.get("ubatch"),
+                "kv_cache": bk.get("type_k") or cfg.get("kv_cache") or "f16",
                 "gpu_layers": 0 if dev_type == "cpu" else gpu_layers,
             },
             "metrics": {
@@ -429,6 +459,7 @@ def extract_from_e001(
     vram_bytes = gpus[0].get("vram_bytes") if (gpus and isinstance(gpus[0], dict)) else None
     build_num = bk.get("build_number")
     weight_bytes = (gguf or {}).get("weight_bytes") or detail.get("model_bytes")
+    workload = detail.get("workload") or {}
 
     raw_entry = {
         "source": "local",
@@ -460,10 +491,12 @@ def extract_from_e001(
             "weight_mib": round(weight_bytes / 2**20, 1) if _positive(weight_bytes) else None,
         },
         "workload": {
-            "prompt": E001_PREFILL,
-            "generation": E001_DECODE,
+            "prompt": workload.get("prompt", E001_PREFILL),
+            "generation": workload.get("generation", E001_DECODE),
+            "depth": workload.get("depth", 0),
             "threads": threads,
-            "batch": E001_BATCH,
+            "batch": workload.get("batch", E001_BATCH),
+            "ubatch": bk.get("n_ubatch") or workload.get("ubatch"),
             "kv_cache": "f16",
             "gpu_layers": 0,
         },
@@ -524,6 +557,7 @@ def extract_from_tuning(
     build_num = sample_bk.get("build_number")
     weight_bytes = minfo.get("weight_bytes") or minfo.get("file_bytes")
 
+    settings = record.get("settings") or {}
     raw_entry = {
         "source": "local",
         "source_type": "tuning",
@@ -554,10 +588,12 @@ def extract_from_tuning(
             "weight_mib": round(weight_bytes / 2**20, 1) if _positive(weight_bytes) else None,
         },
         "workload": {
-            "prompt": 512,
-            "generation": 128,
+            "prompt": settings.get("prompt", E001_PREFILL),
+            "generation": settings.get("generation", E001_DECODE),
+            "depth": settings.get("depth", 0),
             "threads": cfg.get("threads"),
             "batch": cfg.get("batch"),
+            "ubatch": sample_bk.get("n_ubatch") or settings.get("ubatch"),
             "kv_cache": cfg.get("kv_cache") or "f16",
             "gpu_layers": gpu_layers,
         },
@@ -567,6 +603,87 @@ def extract_from_tuning(
             "peak_ram_mib": val.get("peak_mib"),
             "peak_vram_mib": None,
             "repeats": (record.get("settings") or {}).get("repeats") or 1,
+        },
+        "price_cny": price_cny,
+    }
+    return [sanitize_entry(raw_entry, force_source="local")]
+
+
+def extract_from_gpu_run(
+    run: dict,
+    *,
+    gpu_profile: dict | None = None,
+    price_cny: float | None = None,
+) -> list[dict]:
+    """Extract the fastest completed single-GPU row from a GR-* GPU experiment record."""
+    if not isinstance(run, dict) or run.get("kind") not in ("single", "standard"):
+        return []
+    valid = [r for r in (run.get("rows") or []) if isinstance(r, dict) and not r.get("error") and _positive(r.get("decode"))]
+    if not valid:
+        return []
+    best = max(valid, key=lambda r: r["decode"])
+    bk = best.get("backend") or {}
+    config = run.get("config") or {}
+    devs = run.get("devices") or [{}]
+    dev0 = devs[0] if devs else {}
+    gpu_name = run.get("device_name") or dev0.get("name") or "NVIDIA GPU"
+    vram_mib = dev0.get("memory_total_mib")
+    bw_gbs = ((gpu_profile or {}).get("summary") or {}).get("measured_read_gbs")
+    offloaded = best.get("offloaded")
+    gpu_layers = int(offloaded) if _nonneg(offloaded) is not None else int(best.get("layers") or 999)
+    _, backend_name = _backend_from_device(run.get("backend"), bk.get("backends"), gpu_layers)
+
+    model_str = run.get("model") or ""
+    filename = PureWindowsPath(model_str).name
+    minfo = run.get("model_info") or {}
+    if not minfo and model_str and Path(model_str).is_file():
+        minfo = safe_inspect_gguf(Path(model_str)) or {}
+    weight_bytes = minfo.get("weight_bytes") or run.get("model_bytes")
+    build_num = bk.get("build_number")
+    os_name = "Windows" if os.name == "nt" else "Linux"
+
+    raw_entry = {
+        "source": "local",
+        "source_type": "gpu",
+        "source_id": run.get("id") or "",
+        "published_at": now(),
+        "hardware": {
+            "device_type": "gpu",
+            "device_name": gpu_name,
+            "cpu": "NVIDIA GPU Host",
+            "gpu": gpu_name,
+            "vram_gib": round(vram_mib / 1024.0, 1) if _positive(vram_mib) else None,
+            "memory_bw_gbs": bw_gbs,
+            "os_family": os_name,
+        },
+        "backend": {
+            "framework": "llama.cpp",
+            "backend_name": backend_name,
+            "engine_version": f"b{build_num}" if build_num else None,
+        },
+        "model": {
+            "name": minfo.get("name") or filename,
+            "quant": _normalize_quant(minfo.get("quant_type") or bk.get("model_type"), filename),
+            "bits_per_weight": minfo.get("bits_per_weight"),
+            "params_b": _infer_params_b(filename, minfo.get("total_params")),
+            "weight_mib": round(weight_bytes / 2**20, 1) if _positive(weight_bytes) else None,
+        },
+        "workload": {
+            "prompt": config.get("prompt") or run.get("prompt_tokens") or E001_PREFILL,
+            "generation": config.get("generation") or run.get("generated_tokens") or E001_DECODE,
+            "depth": config.get("depth", 0),
+            "threads": run.get("threads"),
+            "batch": best.get("batch"),
+            "ubatch": bk.get("n_ubatch") or config.get("ubatch"),
+            "kv_cache": bk.get("type_k") or config.get("kv_cache") or "f16",
+            "gpu_layers": gpu_layers,
+        },
+        "metrics": {
+            "prefill_tps": best.get("prefill"),
+            "decode_tps": best.get("decode"),
+            "peak_ram_mib": None,
+            "peak_vram_mib": best.get("peak_mib"),
+            "repeats": run.get("repeats") or config.get("repeats") or 1,
         },
         "price_cny": price_cny,
     }

@@ -2,6 +2,7 @@
 
 import json
 import struct
+import sys
 import tempfile
 import time
 import unittest
@@ -123,6 +124,56 @@ class BayesianAndReportsTests(unittest.TestCase):
             self.assertIn("Content-Security-Policy", html)
             self.assertNotIn(str(folder), html)
             self.assertIn("python -m backend.cli replay T-test", md)
+
+    def test_anisotropic_gp_and_numpy_gp_isolate_gpu_layer_cliff(self):
+        with tempfile.TemporaryDirectory() as td:
+            model = str(_make_gguf(Path(td) / "qwen7b.gguf"))
+            req = Search(
+                models=[model],
+                threads=[4, 8],
+                batches=[256, 512, 1024],
+                gpu_layers=[0, 14, 29],
+                caches=["f16", "q8_0"],
+                objective="decode",
+                strategy="bayesian",
+                budget=8,
+                repeats=2,
+            )
+            # Reproduces real NVIDIA A10 T-20261218-093802 observation: 4 GPU configs (~92 t/s) + 1 CPU config (~5.8 t/s)
+            obs = [
+                ({"model": model, "threads": 4, "batch": 256, "gpu_layers": 29, "kv_cache": "f16"}, 92.4),
+                ({"model": model, "threads": 8, "batch": 512, "gpu_layers": 29, "kv_cache": "f16"}, 92.8),
+                ({"model": model, "threads": 4, "batch": 1024, "gpu_layers": 29, "kv_cache": "q8_0"}, 91.5),
+                ({"model": model, "threads": 8, "batch": 256, "gpu_layers": 29, "kv_cache": "q8_0"}, 91.9),
+                ({"model": model, "threads": 4, "batch": 256, "gpu_layers": 0, "kv_cache": "f16"}, 5.8),
+            ]
+            cand_gpu = {"model": model, "threads": 8, "batch": 1024, "gpu_layers": 29, "kv_cache": "f16"}
+            cand_cpu = {"model": model, "threads": 8, "batch": 512, "gpu_layers": 0, "kv_cache": "f16"}
+
+            advisor = BayesianAdvisor(req)
+            # Check engine fallback chain: numpy-gp-matern when sklearn missing, rbf-fallback when numpy missing
+            with patch.dict(sys.modules, {"sklearn.gaussian_process": None}):
+                np_adv = BayesianAdvisor(req)
+                self.assertEqual(np_adv.engine, "numpy-gp-matern" if find_spec("numpy") else "rbf-fallback")
+            with patch.dict(sys.modules, {"numpy": None, "sklearn.gaussian_process": None}):
+                rbf_adv = BayesianAdvisor(req)
+                self.assertEqual(rbf_adv.engine, "rbf-fallback")
+
+            # Verify every active surrogate isolates the ngl=0 CPU cliff from ngl=29 GPU points
+            engines = ["rbf-fallback"]
+            if find_spec("numpy"):
+                engines.append("numpy-gp-matern")
+            if advisor.engine == "sklearn-gp-matern":
+                engines.append("sklearn-gp-matern")
+
+            for engine in engines:
+                with self.subTest(engine=engine):
+                    advisor.engine = engine
+                    pick, meta = advisor.suggest(obs, [cand_cpu, cand_gpu])
+                    self.assertEqual(pick, cand_gpu)
+                    self.assertGreater(meta["predicted"], 70.0)
+                    _, cpu_meta = advisor.suggest(obs, [cand_cpu])
+                    self.assertLess(cpu_meta["predicted"], 25.0)
 
     def test_profile_and_experiment_diffs_and_profiler_reports(self):
         p1 = {

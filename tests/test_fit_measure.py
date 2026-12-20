@@ -130,6 +130,41 @@ class FitMeasureTests(unittest.TestCase):
         self.execute.side_effect = oom
         self.assertIn("分配失败", self.measure()["error"])
 
+    def test_custom_batch_ubatch_and_quantized_kv_cache(self):
+        self.config.update(batch=1024, ubatch=256, kv_cache="q8_0")
+        self.flags.update(ubatch=True, cache_type_k=True, cache_type_v=True, flash_attn=True)
+
+        def custom_run(folder, run, cancel, *, timeout, sample_process):
+            args = run["argv"]
+            for flag, expected in (("-b", "1024"), ("-ub", "256"), ("-ctk", "q8_0"), ("-ctv", "q8_0"), ("-fa", "on")):
+                self.assertEqual(args[args.index(flag) + 1], expected)
+            name = run["id"]
+            run.update(stdout=f"raw/{name}.stdout", stderr=f"raw/{name}.stderr", exit_code=0, peak_rss_bytes=8 * 2**20)
+            base = dict(model_filename=str(self.model), devices="none", n_gpu_layers=0, n_threads=4,
+                        n_batch=1024, n_ubatch=256, build_number=1, backends="CPU",
+                        type_k="q8_0", type_v="q8_0", flash_attn=1)
+            if "-pg" in args:
+                rows = [base | dict(n_prompt=4096, n_gen=64, samples_ts=[123])]
+            else:
+                rows = [base | dict(n_prompt=0, n_gen=64, samples_ts=[18]),
+                        base | dict(n_prompt=4096, n_gen=0, avg_ts=220)]
+            rows[0].update(self.patch_row)
+            (folder / run["stdout"]).write_text(json.dumps(rows), encoding="utf8")
+            (folder / run["stderr"]).write_text("", encoding="utf8")
+
+        self.execute.side_effect = custom_run
+        result = self.measure()
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(result["backend"]["n_batch"], 1024)
+        self.assertEqual(result["backend"]["n_ubatch"], 256)
+        self.assertEqual(result["backend"]["type_k"], "q8_0")
+
+        self.patch_row = dict(flash_attn=0)
+        self.assertEqual(self.measure()["status"], "failed")
+        self.patch_row = {}
+        self.flags["flash_attn"] = False
+        self.assertEqual(self.measure()["status"], "failed")
+
 
 class InterruptibleRuntimeTests(unittest.TestCase):
     def test_reaps_child_and_retains_logs_on_abort(self):

@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Rocket,
   Server,
+  SlidersHorizontal,
   Square,
   Terminal,
   Trophy,
@@ -23,6 +24,7 @@ import {
   type PresetCandidate,
   type RecommendationPlan,
 } from './api'
+import { caches, type KV } from './tuning'
 import './server-setup.css'
 
 const MIRRORS = [
@@ -51,6 +53,14 @@ export function ServerSetup({
   const [includeSmoke, setIncludeSmoke] = useState(true)
   const [runProfile, setRunProfile] = useState(false)
   const [autoPublish, setAutoPublish] = useState(true)
+  const [showParams, setShowParams] = useState(false)
+  const [promptInput, setPromptInput] = useState('')
+  const [genInput, setGenInput] = useState('')
+  const [threadsInput, setThreadsInput] = useState('')
+  const [repeats, setRepeats] = useState(3)
+  const [batch, setBatch] = useState(512)
+  const [ubatchInput, setUbatchInput] = useState('')
+  const [kvCache, setKvCache] = useState<KV>('f16')
 
   const [plan, setPlan] = useState<RecommendationPlan>()
   const [downloads, setDownloads] = useState<DownloadTask[]>([])
@@ -62,15 +72,52 @@ export function ServerSetup({
   const [error, setError] = useState('')
   const [copied, setCopied] = useState('')
 
+  const optInt = (raw: string) => (raw.trim() === '' ? null : Number(raw))
+  const promptVal = optInt(promptInput)
+  const genVal = optInt(genInput)
+  const threadsVal = optInt(threadsInput)
+  const ubatchVal = optInt(ubatchInput)
+  const maxThreads = plan?.hardware_profile.logical_threads || 512
+  const paramError =
+    promptVal !== null && (!Number.isInteger(promptVal) || promptVal < 1 || promptVal > 131072)
+      ? '输入长度应为 1–131072 之间的整数，或留空自动推荐。'
+      : genVal !== null && (!Number.isInteger(genVal) || genVal < 1 || genVal > 32768)
+        ? '生成长度应为 1–32768 之间的整数，或留空自动推荐。'
+        : !Number.isInteger(batch) || batch < 1 || batch > 8192
+          ? 'Batch 大小应为 1–8192 之间的整数。'
+          : ubatchVal !== null && (!Number.isInteger(ubatchVal) || ubatchVal < 1 || ubatchVal > batch)
+            ? '微批大小应为 1–' + batch + ' 之间的整数，或留空自动适配。'
+            : threadsVal !== null && (!Number.isInteger(threadsVal) || threadsVal < 1 || threadsVal > maxThreads)
+              ? 'CPU 线程数应为 1–' + maxThreads + ' 之间的整数，或留空自动推荐。'
+              : !Number.isInteger(repeats) || repeats < 1 || repeats > 20
+                ? '重复次数应为 1–20 之间的整数。'
+                : ''
+
   useEffect(() => {
     if (activeId && activeId !== runId) setRunId(activeId)
   }, [activeId])
 
-  async function fetchPlan(dev = device, mir = mirror) {
+  async function fetchPlan(
+    dev = device,
+    mir = mirror,
+    p = promptVal,
+    g = genVal,
+    b = batch,
+    ub = ubatchVal,
+    kv = kvCache,
+  ) {
     setLoading(true)
     try {
-      const qs = new URLSearchParams({ device: dev, mirror: mir }).toString()
-      const data = await api<RecommendationPlan>('server/recommend?' + qs)
+      const qs = new URLSearchParams({
+        device: dev,
+        mirror: mir,
+        batch: String(b),
+        kv_cache: kv,
+      })
+      if (p !== null) qs.set('prompt', String(p))
+      if (g !== null) qs.set('generation', String(g))
+      if (ub !== null) qs.set('ubatch', String(ub))
+      const data = await api<RecommendationPlan>('server/recommend?' + qs.toString())
       setPlan(data)
       setError('')
     } catch (e) {
@@ -96,8 +143,12 @@ export function ServerSetup({
   }
 
   useEffect(() => {
-    fetchPlan()
-  }, [device, mirror])
+    if (paramError) return
+    const timer = window.setTimeout(() => {
+      fetchPlan(device, mirror, promptVal, genVal, batch, ubatchVal, kvCache)
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [device, mirror, promptVal, genVal, batch, ubatchVal, kvCache, paramError])
 
   useEffect(() => {
     fetchMeta()
@@ -152,6 +203,7 @@ export function ServerSetup({
   }, [hasActiveDownload])
 
   async function launchAutopilot(presetIds?: string[]) {
+    if (paramError) return
     setStarting(true)
     setError('')
     try {
@@ -159,8 +211,14 @@ export function ServerSetup({
         preset_ids: presetIds || null,
         include_smoke: presetIds ? false : includeSmoke,
         device,
+        prompt: promptVal,
+        generation: genVal,
+        threads: threadsVal,
+        repeats,
+        batch,
+        ubatch: ubatchVal,
+        kv_cache: kvCache,
         mirror,
-        repeats: 3,
         download: true,
         run_profile: runProfile,
         publish: autoPublish,
@@ -255,7 +313,7 @@ export function ServerSetup({
             <button
               className="ghost-light"
               onClick={() => fetchPlan()}
-              disabled={loading}
+              disabled={loading || !!paramError}
               title="重新评估当前可用内存与显存"
             >
               <RefreshCw size={14} className={loading ? 'spin' : ''} />
@@ -290,8 +348,8 @@ export function ServerSetup({
             </div>
             <div>
               <small>推荐推理参数</small>
-              <strong>
-                {wl.threads}T · 卸载 {wl.gpu_layers === 999 ? '全层' : wl.gpu_layers + ' 层'} · {wl.prompt}/{wl.generation}
+              <strong title={`${threadsVal ?? wl.threads}T · 卸载 ${wl.gpu_layers === 999 ? '全层' : wl.gpu_layers + ' 层'} · ${wl.prompt}/${wl.generation} · B${wl.batch} · KV ${wl.kv_cache.toUpperCase()} · ${repeats} 轮`}>
+                {threadsVal ?? wl.threads}T · {wl.prompt}/{wl.generation} · B{wl.batch} · {wl.kv_cache.toUpperCase()}
               </strong>
             </div>
             <div>
@@ -350,16 +408,110 @@ export function ServerSetup({
                 />
                 完成后入榜
               </label>
+              <button
+                type="button"
+                className="ghost-light"
+                aria-expanded={showParams}
+                onClick={() => setShowParams(!showParams)}
+              >
+                <SlidersHorizontal size={14} />
+                {showParams ? '收起参数' : '自定义测试参数'}
+              </button>
             </div>
             <button
               className="srv-cta"
-        disabled={starting || blocked || isRunLive || hasActiveDownload || !hp.backend_ready || !primary}
+              disabled={starting || blocked || isRunLive || hasActiveDownload || !hp.backend_ready || !primary || !!paramError}
               onClick={() => launchAutopilot()}
             >
               <Rocket size={16} />
               {starting ? '启动中…' : primary?.downloaded ? '一键开始性能检验' : '一键下载并检验'}
             </button>
           </div>
+          {showParams && (
+            <div className="srv-params">
+              <label>
+                输入 tokens
+                <input
+                  type="number"
+                  min={1}
+                  max={131072}
+                  step={1}
+                  placeholder={'自动 · ' + wl.prompt}
+                  value={promptInput}
+                  onChange={(e) => setPromptInput(e.target.value)}
+                />
+              </label>
+              <label>
+                生成 tokens
+                <input
+                  type="number"
+                  min={1}
+                  max={32768}
+                  step={1}
+                  placeholder={'自动 · ' + wl.generation}
+                  value={genInput}
+                  onChange={(e) => setGenInput(e.target.value)}
+                />
+              </label>
+              <label>
+                Batch 大小
+                <input
+                  type="number"
+                  min={1}
+                  max={8192}
+                  step={1}
+                  value={batch || ''}
+                  onChange={(e) => setBatch(e.target.value === '' ? 0 : Number(e.target.value))}
+                />
+              </label>
+              <label>
+                微批大小
+                <input
+                  type="number"
+                  min={1}
+                  max={batch || 8192}
+                  step={1}
+                  placeholder={'自动 · ' + Math.min(batch || 512, 512)}
+                  value={ubatchInput}
+                  onChange={(e) => setUbatchInput(e.target.value)}
+                />
+              </label>
+              <label>
+                KV 缓存精度
+                <select value={kvCache} onChange={(e) => setKvCache(e.target.value as KV)}>
+                  {Object.entries(caches).map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                CPU 线程数
+                <input
+                  type="number"
+                  min={1}
+                  max={maxThreads}
+                  step={1}
+                  placeholder={'自动 · ' + wl.threads}
+                  value={threadsInput}
+                  onChange={(e) => setThreadsInput(e.target.value)}
+                />
+              </label>
+              <label>
+                重复次数
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  step={1}
+                  value={repeats || ''}
+                  onChange={(e) => setRepeats(e.target.value === '' ? 0 : Number(e.target.value))}
+                />
+              </label>
+            </div>
+          )}
+          {paramError && <p className="srv-param-error" role="alert">{paramError}</p>}
         </section>
       )}
 
@@ -478,7 +630,6 @@ export function ServerSetup({
         <>
           <div className="section-title row space wrap">
             <h2>可选预设模型 · 按本机硬件匹配</h2>
-            <small>支持断点续传、自动镜像切换与 GGUF 完整性校验</small>
           </div>
           <div className="card table-card">
             <div className="scroll">
@@ -553,7 +704,7 @@ export function ServerSetup({
                               )}
                               {item.fits && (
                                 <button
-          disabled={starting || blocked || isRunLive || hasActiveDownload || !hp?.backend_ready}
+                                  disabled={starting || blocked || isRunLive || hasActiveDownload || !hp?.backend_ready || !!paramError}
                                   onClick={() => launchAutopilot([item.id])}
                                 >
                                   <Play size={13} />
@@ -582,14 +733,13 @@ export function ServerSetup({
         <div className="row space wrap">
           <div className="row">
             <Terminal size={17} />
-            <h2>新 Linux 服务器无桌面一键自检</h2>
+            <h2>Linux 服务器命令行自检</h2>
           </div>
           <button onClick={() => copyScript(linuxOneLiner)}>
             <Copy size={14} />
             {copied || '复制命令'}
           </button>
         </div>
-        <p>将 InferLab 拷贝或克隆到任意新租用的 GPU / CPU 服务器后，直接执行以下命令即可自动识别硬件、拉取默认模型并输出实测报告。</p>
         <pre>{linuxOneLiner}</pre>
       </section>
     </>

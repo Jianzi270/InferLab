@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import {
   Activity,
   ArrowRight,
+  BookOpen,
   Box,
   ChartColumn,
   ChevronRight,
@@ -40,13 +41,15 @@ import {
 } from './api'
 import { Performance } from './Charts'
 import { History, Report } from './Report'
-import { Bench, Library, Queue, type Preset } from './Bench'
-import { Profiler } from './Profiler'
+import { Library, Queue, type Preset } from './Bench'
+import { BenchmarkCenter, BenchmarkRecord } from './BenchmarkCenter'
+import { AnalysisWorkspace } from './AnalysisWorkspace'
 import './style.css'
 import { Optimizer } from './Optimizer'
 import { Fit } from './Fit'
 import { Leaderboard } from './Leaderboard'
 import { ServerSetup } from './ServerSetup'
+import { MetricDocsPage } from './MetricDocs'
 
 const nav = [
   ['autopilot', '服务器自检', Rocket],
@@ -60,6 +63,7 @@ const nav = [
   ['leaderboard', '排行榜', Trophy],
   ['queue', '任务队列', ListVideo],
   ['history', '实验历史', HistoryIcon],
+  ['docs', '指标文档', BookOpen],
 ] as const
 const goto = (page: string) => {
   location.hash = page
@@ -287,7 +291,7 @@ function OverviewBottleneck({ expId, open }: { expId: string; open: () => void }
           )}
           {c.prefill_latency_ms != null && (
             <small>
-              512 tok Prefill 耗时 <b>{c.prefill_latency_ms.toFixed(0)} ms</b>
+              {diag.workload?.prompt ?? 512} tok Prefill 耗时 <b>{c.prefill_latency_ms.toFixed(0)} ms</b>
             </small>
           )}
         </div>
@@ -303,8 +307,9 @@ function OverviewBottleneck({ expId, open }: { expId: string; open: () => void }
 
 function App() {
   const [route, setRoute] = useState(location.hash.slice(1) || 'fit')
-  const [page, id] = route.split('/')
-  const [data, setData] = useState<State & { tuning?: string | null; profiling?: boolean }>(empty)
+  const [page, id, focus] = route.split('/')
+  const comparing = page === 'history' && id === 'compare'
+  const [data, setData] = useState<State & { tuning?: string | null; profiling?: boolean; gpu_job?: string }>(empty)
   const [hw, hardware] = useState<Hardware>()
   const [caps, setCaps] = useState<Capabilities>()
   const [busy, load] = useState(false)
@@ -379,10 +384,10 @@ function App() {
   }
   function run(p?: Preset) {
     prefill(p)
-    goto('benchmark')
+    goto(p ? 'benchmark/E001' : 'benchmark')
   }
   function rerun(e: Experiment) {
-    run({ model: e.model, threads: e.threads, repeats: e.repeats })
+    run({ model: e.model, threads: e.threads, repeats: e.repeats, workload: e.workload })
   }
   const start = (
     <button className="primary" onClick={() => run()}>
@@ -492,20 +497,27 @@ function App() {
           {(error || hwError) && <div className="error">{error || hwError}</div>}
           {page !== 'report' && (
             <div className="heading row space">
-              <h1>{current?.[1]}</h1>
+              <h1>{comparing ? '多实验对照分析' : current?.[1]}</h1>
               {page === 'fit' && (
                 <div className="row">
                   {id && <a className="btn" href="#fit"><ScanSearch size={16} />候选模型</a>}
                   {id !== 'history' && <a className="btn" href="#fit/history"><HistoryIcon size={16} />实测记录</a>}
                 </div>
               )}
-              {['home', 'queue', 'history', 'profiler'].includes(page) && (
+              {comparing && <a className="btn" href="#history"><HistoryIcon size={16} />调整选择</a>}
+              {!comparing && ['home', 'queue', 'history', 'profiler'].includes(page) && (
                 <div className="row wrap">
                   {['home', 'profiler'].includes(page) && (
                     <button onClick={() => goto(target ? 'optimizer/' + target.id : 'optimizer')}>
                       <SlidersHorizontal size={16} />
                       自动调优
                     </button>
+                  )}
+                  {page === 'profiler' && (
+                    <a className="btn" href="#docs">
+                      <BookOpen size={16} />
+                      指标文档
+                    </a>
                   )}
                   {page !== 'profiler' && start}
                 </div>
@@ -516,13 +528,16 @@ function App() {
                   重新检测
                 </button>
               )}
-              {page === 'benchmark' && <span className="tag">E001 · CPU</span>}
+              {page === 'benchmark' && <div className="row wrap">
+                <a className="btn" href="#queue"><ListVideo size={16}/>任务队列</a>
+                <a className="btn" href="#history"><HistoryIcon size={16}/>实验历史</a>
+              </div>}
             </div>
           )}
           {tasks.length > 0 && page !== 'queue' && (
             <button className="banner row" onClick={() => goto('queue')}>
               <Zap size={17} />
-              {tasks.length} 个任务 · 已完成 {tasks[0].done} / {tasks[0].total} 次 <span>查看队列 →</span>
+              {tasks.length} 个任务 · {tasks[0].code} 已完成 {tasks[0].done} / {tasks[0].total} <span>查看队列 →</span>
             </button>
           )}
           {data.tuning && page !== 'optimizer' && (
@@ -532,9 +547,10 @@ function App() {
             </button>
           )}
           {data.profiling && page !== 'profiler' && (
-            <button className="banner row" onClick={() => goto('profiler')}>
+            <button className="banner row" onClick={() => goto(data.gpu_job ? 'profiler/' +
+              (['hybrid', 'multi'].includes(data.gpu_job) ? data.gpu_job : 'gpu') : 'profiler/cpu')}>
               <Activity size={17} />
-              正在测量硬件性能 <span>查看进度 →</span>
+              {data.gpu_job ? 'GPU 性能测试进行中' : '正在测量硬件性能'} <span>查看进度 →</span>
             </button>
           )}
           {data.fitting && !(page === 'fit' && id === data.fitting) && !data.autopiloting && (
@@ -609,7 +625,7 @@ function App() {
                   全部历史 <ArrowRight size={15} />
                 </a>
               </div>
-              <History items={data.history.slice(0, 4)} open={openReport} compact />
+              <History items={data.history.slice(0, 4)} extra={data.benchmarks} open={openReport} compact />
             </>
           )}
           {page === 'hardware' && hw && <Machine h={hw} bench={data.bench} caps={caps} />}
@@ -618,13 +634,19 @@ function App() {
               data={data}
               select={(model) => {
                 sync()
-                run({ ...defaults, model })
+                prefill({ ...defaults, model })
+                goto('benchmark')
               }}
             />
           )}
-          {page === 'benchmark' && ready && (
-            <Bench
-              key={JSON.stringify(preset) || 'new'}
+          {page === 'benchmark' && ready && !data.benchmarks && (
+            <div className="error">当前服务仍是旧版本。请重新运行 Start-InferLab.cmd，在新版窗口打开基准测试。</div>
+          )}
+          {page === 'benchmark' && ready && !!data.benchmarks && (
+            <BenchmarkCenter
+              key={route + JSON.stringify(preset)}
+              code={id}
+              replay={focus}
               preset={preset || defaults}
               data={data}
               max={max}
@@ -636,13 +658,18 @@ function App() {
             />
           )}
           {page === 'profiler' && (
-            <Profiler
+            <AnalysisWorkspace
+              key={route}
+              focus={focus}
+              models={data.models}
+              benchmarks={data.benchmarks}
+              sync={sync}
+              cpuBusy={!!data.profiling && !data.gpu_job}
               experiments={data.history}
               initialExpId={id ? decodeURIComponent(id) : undefined}
               hardware={hw}
               capabilities={caps}
               benchBusy={tasks.length > 0 || !!data.tuning || !!data.fitting || !!data.autopiloting}
-              onRunBench={() => run()}
             />
           )}
           {page === 'optimizer' && ready && (
@@ -658,8 +685,13 @@ function App() {
           )}
           {page === 'leaderboard' && <Leaderboard experiments={data.history} />}
           {page === 'queue' && <Queue jobs={data.jobs} open={openReport} refresh={sync} />}
-          {page === 'history' && <History items={data.history} open={openReport} />}
-          {page === 'report' && id && (
+          {page === 'history' && ready && (
+            <History items={data.history} extra={data.benchmarks} open={openReport}
+              comparison={comparing ? focus ?? '' : undefined} />
+          )}
+          {page === 'docs' && <MetricDocsPage focusId={id ? decodeURIComponent(id) : undefined} />}
+          {page === 'report' && id?.startsWith('GR-') && <BenchmarkRecord key={id} id={id} />}
+          {page === 'report' && id && !id.startsWith('GR-') && (
             <Report
               key={id}
               id={decodeURIComponent(id)}

@@ -156,7 +156,8 @@ class FitTests(unittest.TestCase):
     def test_transport_and_limits(self):
         self.assertEqual(self.client.post("/api/fit", json=self.config).status_code, 403)
         for changes in (dict(prompt=False), dict(generation=0), dict(timeout=0), dict(threads=0),
-                        dict(repeats=21), dict(models=[]), dict(min_decode=-1),
+                        dict(repeats=21), dict(batch=0), dict(ubatch=1024), dict(kv_cache="q2_k"),
+                        dict(models=[]), dict(min_decode=-1),
                         dict(device="Vulkan0,Vulkan1"), dict(models=["//host/share/file.gguf"]),
                         dict(models=[str(self.good)] * 2), dict(bench="other")):
             with self.subTest(changes=changes):

@@ -1,0 +1,150 @@
+.history-selection {
+  margin-bottom: 14px;
+  padding: 12px 18px;
+  color: var(--blue);
+  font-size: 13px;
+}
+.history-selection.active {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  border-color: #c6c4f5;
+  box-shadow: 0 4px 18px #1623380d;
+}
+.history-selection span {
+  color: var(--muted);
+}
+.history-selection .primary {
+  padding: 8px 16px;
+}
+.benchmark-history .record-check {
+  width: 54px;
+  text-align: center;
+  padding-right: 0;
+}
+.record-check label {
+  display: grid;
+  place-items: center;
+  min-height: 38px;
+  cursor: pointer;
+}
+.record-check input {
+  accent-color: var(--blue);
+  width: 17px;
+  height: 17px;
+  cursor: pointer;
+}
+.record-check input:disabled {
+  cursor: not-allowed;
+}
+.benchmark-history tr.picked {
+  background: #f3f3ff;
+}
+.benchmark-history .search {
+  flex-basis: 220px;
+}
+.benchmark-history th,
+.benchmark-history td {
+  padding: 13px 10px;
+}
+.benchmark-history :is(td, th):first-child {
+  padding-left: 18px;
+}
+.record-model .short,
+.record-device {
+  max-width: clamp(180px, 19vw, 370px);
+}
+.record-device,
+.record-subtitle {
+  display: block;
+  margin-top: 4px;
+}
+.record-device {
+  margin-left: 27px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tag.partial {
+  background: #fff5e5;
+  color: #92550c;
+}
+@media (max-width: 760px) {
+  .history-selection {
+    padding: 10px;
+  }
+  .history-selection b {
+    white-space: nowrap;
+  }
+  .history-selection > .row:last-child {
+    margin-left: auto;
+  }
+  .benchmark-history .record-check {
+    grid-area: 1 / 1;
+    width: 26px;
+    z-index: 1;
+  }
+  .benchmark-history .record-check + .record-model {
+    grid-area: 1 / 1;
+    padding-left: 34px;
+  }
+  .benchmark-history .filters {
+    padding: 14px;
+  }
+  .benchmark-history select {
+    flex: auto;
+    padding: 10px 6px;
+  }
+  .benchmark-history .search {
+    flex-basis: 100%;
+  }
+  .benchmark-history thead,
+  .benchmark-history td:last-child,
+  .benchmark-history .record-rate:not([data-metric]) {
+    display: none;
+  }
+  .benchmark-history tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px 4px;
+    border-top: 1px solid var(--border);
+    padding: 16px 14px;
+  }
+  .benchmark-history td,
+  .benchmark-history td:first-child {
+    padding: 0;
+    border: 0;
+  }
+  .record-status {
+    grid-area: 1 / 2;
+    text-align: right;
+  }
+  .record-model .plain,
+  .record-model .short {
+    max-width: 100%;
+  }
+  .record-device {
+    margin-left: 0;
+    max-width: 100%;
+  }
+  .record-time,
+  .record-rate[data-metric="生成"] {
+    text-align: right;
+  }
+  .record-time {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .record-subtitle {
+    display: inline;
+    margin-left: 6px;
+  }
+  .record-rate::before {
+    content: attr(data-metric) " ";
+    color: var(--muted);
+  }
+  .record-rate::after {
+    content: " t/s";
+    color: var(--muted);
+  }
+}

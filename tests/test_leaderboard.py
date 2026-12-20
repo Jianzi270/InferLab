@@ -11,6 +11,7 @@ from unittest.mock import patch
 from backend import cli, fit_measure
 from backend.leaderboard import (
     LeaderboardStore,
+    _lookup_price,
     extract_from_e001,
     extract_from_fit,
     extract_from_tuning,
@@ -61,6 +62,28 @@ class LeaderboardCoreTests(unittest.TestCase):
         self.assertEqual(clean["hardware"]["os_family"], "Windows")
         self.assertEqual(clean["hardware"]["cpu"], "未知 CPU")
         self.assertTrue(clean["id"].startswith("LB-"))
+
+    def test_model_name_space_normalization_and_cloud_price_boundary_matching(self):
+        for raw_name, expected in (
+            ("Qwen2.5 7B Instruct", "Qwen2.5-7B-Instruct"),
+            ("Qwen2.5 32B Instruct", "Qwen2.5-32B-Instruct"),
+            ("Llama 3.1 8B Instruct", "Llama-3.1-8B-Instruct"),
+        ):
+            clean = sanitize_entry({
+                "hardware": {"device_type": "gpu", "device_name": "NVIDIA A10", "cpu": "Intel(R) Xeon(R) Platinum 8369B CPU @ 2.90GHz"},
+                "backend": {"framework": "llama.cpp", "backend_name": "CUDA"},
+                "model": {"name": raw_name, "quant": "Q4_K_M"},
+                "metrics": {"decode_tps": 92.45, "prefill_tps": 3794.4},
+            })
+            self.assertEqual(clean["model"]["name"], expected)
+            self.assertEqual(clean["price_cny"], 16500)
+
+        self.assertEqual(_lookup_price("NVIDIA A10"), 16500)
+        self.assertEqual(_lookup_price("NVIDIA A100-SXM4-80GB"), 68000)
+        self.assertEqual(_lookup_price("NVIDIA A100 80GB"), 88000)
+        self.assertEqual(_lookup_price("NVIDIA GeForce RTX 4060 Ti"), 3400)
+        self.assertEqual(_lookup_price("RTX 4060"), 2300)
+        self.assertEqual(_lookup_price("Intel(R) Xeon(R) Platinum 8369B CPU @ 2.90GHz"), 4200)
 
     def test_extract_fit_distinguishes_cpu_on_vulkan_build_from_gpu(self):
         fit_cpu = {

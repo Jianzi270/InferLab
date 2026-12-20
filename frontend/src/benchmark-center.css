@@ -1,0 +1,224 @@
+.suite-tabs {
+  margin-bottom: 20px;
+  color: var(--muted);
+  gap: 6px;
+}
+.suite-tabs svg {
+  margin-right: 5px;
+}
+.suite-tabs button {
+  background: transparent;
+  border-color: transparent;
+  padding: 8px 14px;
+}
+.suite-tabs button:hover {
+  color: var(--blue);
+  background: white;
+}
+.suite-tabs button[aria-pressed='true'] {
+  background: #e8e8ff;
+  color: #443ccd;
+}
+.suite-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 294px), 1fr));
+  gap: 18px;
+}
+.suite-tile {
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.2s;
+}
+.suite-tile:hover {
+  border-color: #b6bce9;
+}
+.suite-tile b {
+  font-size: 13px;
+  letter-spacing: 0.05em;
+  color: #55647d;
+}
+.suite-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: 40px;
+  width: 40px;
+  background: #eeedff;
+  color: var(--blue);
+  border-radius: 11px;
+}
+.suite-tile[data-test='E002'] .suite-icon,
+.suite-tile[data-test='E004'] .suite-icon,
+.suite-tile[data-test='E007'] .suite-icon {
+  background: #e0f7f1;
+  color: #008874;
+}
+.suite-tile[data-test='E003'] .suite-icon {
+  background: #fff2dc;
+  color: #b57516;
+}
+.suite-tile[data-test='E005'] .suite-icon {
+  background: #e6f2ff;
+  color: #3079c8;
+}
+.suite-tile[data-test='E006'] .suite-icon {
+  background: #f4eafb;
+  color: #9458b9;
+}
+.suite-kind {
+  background: #f4f6fa;
+  color: #54657b;
+  padding: 5px 9px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+.suite-tile h2 {
+  margin: 16px 0 14px;
+  font-size: 18px;
+}
+.suite-tile h2 a:hover {
+  color: var(--blue);
+}
+.suite-tile p {
+  margin: 5px 0 16px;
+}
+.suite-metrics {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  font-size: 13px;
+  margin-top: auto;
+}
+.suite-metrics span {
+  color: var(--muted);
+}
+.suite-metrics strong {
+  font-weight: 500;
+}
+.suite-actions {
+  margin-top: 19px;
+  padding-top: 15px;
+  border-top: 1px solid #edf0f5;
+  font-size: 13px;
+}
+.suite-actions .link {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+.suite-actions a:last-child {
+  gap: 5px;
+  color: var(--blue);
+  font-weight: 600;
+}
+.suite-actions a:hover {
+  text-decoration: underline;
+}
+.suite-head {
+  margin-bottom: 18px;
+}
+.suite-head p {
+  margin-top: 2px;
+}
+.suite-config .form > label,
+.suite-config .form > .row > label {
+  margin: 18px 0 8px;
+}
+.suite-workload {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  margin-top: 20px;
+}
+.suite-workload b small {
+  margin-left: 4px;
+}
+.suite-config .suite-workload .link,
+.suite-config .suite-inputs label {
+  margin: 0;
+}
+.suite-inputs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 14px;
+  margin: 14px 0 10px;
+}
+.suite-inputs > div > .row {
+  gap: 0;
+  font-size: 13px;
+  min-height: 22px;
+  margin-bottom: 6px;
+}
+.suite-inputs input,
+.suite-inputs select,
+#suite-levels {
+  width: 100%;
+  height: 40px;
+  padding: 8px 10px;
+}
+.suite-inputs input::placeholder {
+  font-size: 12px;
+  color: var(--muted);
+}
+.suite-config input[aria-invalid='true'] {
+  border-color: #c74741;
+}
+.suite-config .preview {
+  overflow-wrap: anywhere;
+}
+.suite-config .error {
+  margin: 12px 0 0;
+}
+.suite-config.compact {
+  margin-top: 14px;
+}
+.suite-config.compact .card {
+  padding: 15px;
+}
+.suite-report p {
+  overflow-wrap: anywhere;
+}
+.suite-report .error,
+.suite-report .kpi-strip {
+  margin-top: 18px;
+}
+@media (min-width: 761px) and (min-height: 720px) {
+  .suite-config .preview {
+    position: sticky;
+    top: 16px;
+  }
+}
+@media (max-width: 560px) {
+  .suite-inputs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1500px) {
+  .suite-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 650px) {
+  .suite-tabs {
+    gap: 3px;
+  }
+  .suite-tabs svg {
+    display: none;
+  }
+  .suite-tabs button {
+    font-size: 13px;
+    padding: 7px;
+  }
+  .suite-tile {
+    padding: 18px;
+  }
+  .suite-grid {
+    gap: 12px;
+  }
+  .suite-report {
+    padding: 15px;
+  }
+  .suite-config .form {
+    min-width: 0;
+  }
+}

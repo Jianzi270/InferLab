@@ -3,6 +3,8 @@ import { ChevronDown, ChevronRight, CircuitBoard, Cpu, FolderPlus, Play, Sliders
 import { api, type Hardware, type State } from './api'
 import { AddModel } from './Bench'
 import { FitHistory, FitResults } from './FitResults'
+import { MetricHelp } from './MetricDocs'
+import { caches, type KV } from './tuning'
 import { fitUrl, memory, type Candidate, type FitConfig, type Preview, type Resources, type StartProps, type Workload } from './fitTypes'
 import './fit.css'
 
@@ -95,16 +97,16 @@ function Candidates({ data, hardware, refresh, start, disabled }: FitProps & Sta
   const maxThreads = hardware?.logical_threads || 1
   const [config, setConfig] = useState<Workload>({
     device: 'cpu', prompt: 512, generation: 128, threads: Math.min(8, maxThreads),
-    repeats: 3, timeout: 180, min_decode: null,
+    repeats: 3, timeout: 180, min_decode: null, batch: 512, ubatch: null, kv_cache: 'f16',
   })
   const [preview, setPreview] = useState<Preview>()
   const [selected, setSelected] = useState<string[]>()
   const [localOnly, setLocalOnly] = useState(false)
   const [adding, setAdding] = useState(false)
-  const [advanced, setAdvanced] = useState(false)
+  const [advanced, setAdvanced] = useState(true)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const { device, prompt, generation } = config
+  const { device, prompt, generation, kv_cache } = config
   const modelsKey = JSON.stringify(data.models)
   const validLengths = Number.isInteger(prompt) && prompt >= 1 && prompt <= 131072 &&
     Number.isInteger(generation) && generation >= 1 && generation <= 32768
@@ -115,7 +117,7 @@ function Candidates({ data, hardware, refresh, start, disabled }: FitProps & Sta
     setError('')
     const timer = setTimeout(async () => {
       try {
-        const next = await api<Preview>('fit/preview', { device, prompt, generation })
+        const next = await api<Preview>('fit/preview', { device, prompt, generation, kv_cache })
         if (!live) return
         setPreview(next)
         const local = next.candidates.filter((item) => item.path)
@@ -129,15 +131,19 @@ function Candidates({ data, hardware, refresh, start, disabled }: FitProps & Sta
       }
     }, 300)
     return () => { live = false; clearTimeout(timer) }
-  }, [device, prompt, generation, validLengths, hardware, modelsKey])
+  }, [device, prompt, generation, kv_cache, validLengths, hardware, modelsKey])
 
-  function numberField(key: Exclude<keyof Workload, 'device'>, label: string, max?: number) {
-    const optional = key === 'min_decode'
+  function numberField(key: Exclude<keyof Workload, 'device' | 'kv_cache'>, label: string, max?: number) {
+    const optional = key === 'min_decode' || key === 'ubatch'
+    const isFloat = key === 'min_decode'
+    const placeholder = key === 'ubatch'
+      ? '自动 · ' + Math.min(config.batch || 512, 512)
+      : optional ? '不限' : undefined
     return (
       <label>{label}
         <input
-          type="number" required={!optional} min={optional ? 0 : 1} max={max} step={optional ? 'any' : 1}
-          value={optional ? config[key] ?? '' : config[key] || ''} placeholder={optional ? '不限' : undefined}
+          type="number" required={!optional} min={isFloat ? 0 : 1} max={max} step={isFloat ? 'any' : 1}
+          value={optional ? config[key] ?? '' : config[key] || ''} placeholder={placeholder}
           onChange={(event) => setConfig({ ...config, [key]: optional && !event.target.value ? null : Number(event.target.value) })}
         />
       </label>
@@ -149,9 +155,11 @@ function Candidates({ data, hardware, refresh, start, disabled }: FitProps & Sta
   const chosen = rows.filter((row) => row.path && models.includes(row.path))
   const resources = preview?.resources
   const missingDevice = device !== 'cpu' && !resources?.devices.some((gpu) => gpu.id === device)
+  const invalidBatch = !Number.isInteger(config.batch) || config.batch < 1 || config.batch > 8192 ||
+    (config.ubatch !== null && (!Number.isInteger(config.ubatch) || config.ubatch < 1 || config.ubatch > config.batch))
   const invalidAdvanced = !Number.isInteger(config.threads) || config.threads < 1 || config.threads > maxThreads ||
     !Number.isInteger(config.timeout) || config.timeout < 1 || config.timeout > 3600
-  const invalid = invalidAdvanced || !validLengths || config.min_decode === 0 || !!error || !resources?.bench_path ||
+  const invalid = invalidBatch || invalidAdvanced || !validLengths || config.min_decode === 0 || !!error || !resources?.bench_path ||
     !chosen.length || models.length > 32 || missingDevice
   return (
     <>
@@ -163,7 +171,10 @@ function Candidates({ data, hardware, refresh, start, disabled }: FitProps & Sta
         <div className="row space wrap">
           <h2>测试条件</h2>
           <button type="button" className="link" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
-            <SlidersHorizontal size={15} />{advanced ? '收起设置' : config.threads + ' 线程 · 超时 ' + config.timeout + ' 秒'}
+            <SlidersHorizontal size={15} />
+            {advanced
+              ? '收起更多参数'
+              : 'Batch ' + config.batch + ' · KV ' + caches[config.kv_cache] + ' · ' + config.threads + ' 线程 · 超时 ' + config.timeout + ' 秒'}
           </button>
         </div>
         <div className="fit-fields">
@@ -178,10 +189,20 @@ function Candidates({ data, hardware, refresh, start, disabled }: FitProps & Sta
           {numberField('generation', '生成 tokens', 32768)}
           {numberField('repeats', '重复次数', 20)}
           {numberField('min_decode', '最低生成速度 (t/s)')}
+          {advanced && numberField('batch', 'Batch 大小', 8192)}
+          {advanced && numberField('ubatch', '微批大小', config.batch || 8192)}
+          {advanced && (
+            <label>KV 缓存精度
+              <select value={kv_cache} onChange={(event) => setConfig({ ...config, kv_cache: event.target.value as KV })}>
+                {Object.entries(caches).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+              </select>
+            </label>
+          )}
           {advanced && numberField('threads', 'CPU 线程数', maxThreads)}
           {advanced && numberField('timeout', '单次超时 (秒)', 3600)}
         </div>
         {!validLengths && <p role="alert">输入长度可设为 1–131072，生成长度可设为 1–32768。</p>}
+        {invalidBatch && <p role="alert">Batch 大小应为 1–8192 的整数，微批大小须为不超过 Batch 的正整数或留空。</p>}
         {invalidAdvanced && <p role="alert">请将线程数设为 1–{maxThreads}，单次超时设为 1–3600 秒。</p>}
         {config.min_decode === 0 && <p role="alert">最低生成速度应大于 0，也可以留空。</p>}
       </form>
@@ -189,7 +210,7 @@ function Candidates({ data, hardware, refresh, start, disabled }: FitProps & Sta
       {resources && !resources.bench_path && <div className="error">未找到 llama-bench。仍可查看估算，实测前请配置 INFERLAB_BENCH。</div>}
       <div className="section-title row space wrap">
         <div className="row">
-          <h2>候选模型</h2>
+          <h2 className="row">候选模型 <MetricHelp id="fit_and_leaderboard" /></h2>
           <div className="switch">
             <button className={localOnly ? '' : 'on'} aria-pressed={!localOnly} onClick={() => setLocalOnly(false)}>全部 {rows.length}</button>
             <button className={localOnly ? 'on' : ''} aria-pressed={localOnly} onClick={() => setLocalOnly(true)}>本地 {rows.filter((item) => item.path).length}</button>
@@ -213,10 +234,11 @@ function Candidates({ data, hardware, refresh, start, disabled }: FitProps & Sta
       {chosen.some((item) => item.estimate.status === 'tight') && <p className="fit-alert">预检时资源紧张或超出上下文上限的模型将跳过。</p>}
       {chosen.some((item) => item.estimate.status === 'unknown' && !item.error) && <p className="fit-alert">部分模型的资源需求未知，实测时将尝试加载。</p>}
       <div className="card table-card">
-        <div className="fit-hint" role="status">
-          {!validLengths ? '请先修正输入和生成长度。' : loading ? '正在更新资源估算…' :
-            '勾选本地模型后点击右上角「开始实测」，展开任意行可查看权重与 KV 缓存明细。'}
-        </div>
+        {(!validLengths || loading) && (
+          <div className="fit-hint" role="status">
+            {!validLengths ? '请先修正输入和生成长度。' : '正在更新资源估算…'}
+          </div>
+        )}
         {!error && validLengths && visible.length > 0 && (
           <table className="fit-table fit-options" aria-busy={loading}>
             <thead><tr><th /><th>模型</th><th>量化</th><th>预计内存</th><th>预计显存</th><th>估算结论</th><th /></tr></thead>

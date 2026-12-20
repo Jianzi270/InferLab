@@ -4,10 +4,12 @@ import csv
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
 
+from .bench import CpuWorkload
 from .runtime import psutil
 
 
@@ -113,6 +115,7 @@ def _read(paths):
         id=manifest.parent.name, status=status, started=data["started"], ended=data.get("ended"),
         model=str(Path(data["model"]["path"]).absolute()), model_bytes=int(data["model"]["bytes"]),
         threads=threads, repeats=repeats, error=error, backend=backend, peak_mib=peak, summary=totals,
+        workload=asdict(CpuWorkload(**data.get("workload", {}))),
     )
     details = dict(samples=readings, environment=environment, runs=runs)
     return started, overview, details

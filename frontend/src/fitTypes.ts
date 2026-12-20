@@ -1,3 +1,5 @@
+import type { KV } from './tuning'
+
 export type Workload = {
   device: string
   prompt: number
@@ -6,6 +8,9 @@ export type Workload = {
   repeats: number
   timeout: number
   min_decode: number | null
+  batch: number
+  ubatch: number | null
+  kv_cache: KV
 }
 
 export type FitConfig = Workload & { models: string[] }
@@ -62,6 +67,7 @@ export type FitRow = Candidate & {
     build_commit?: string
     offloaded_layers?: number
     n_batch?: number
+    n_ubatch?: number
     type_k?: string
     type_v?: string
   } | null

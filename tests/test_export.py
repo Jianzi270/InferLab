@@ -46,6 +46,17 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(report.count("<tbody>"), 1)
         self.assertNotIn("private_user", report)
 
+    def test_posix_os_renders_bash_reproduction_command(self):
+        self.detail["environment"]["os"] = "Linux-6.8.0-87-generic-x86_64"
+        linux_report = render_html(self.detail)
+        self.assertIn('python3 -m backend.e001 --bench "$bench" --model "$model" --threads 4 --repeats 1', linux_report)
+        self.assertNotIn("PowerShell", linux_report)
+
+        self.detail["environment"]["os"] = "Windows-11-10.0.26100"
+        win_report = render_html(self.detail)
+        self.assertIn("PowerShell", win_report)
+        self.assertIn("python -m backend.e001 --bench $bench --model $model --threads 4 --repeats 1", win_report)
+
     def test_no_local_paths_or_active_content(self):
         self.detail.update(model="/home/private_user/test/<img onerror=x>.gguf",
                            error="Unredacted error with private_user", id="private_user")

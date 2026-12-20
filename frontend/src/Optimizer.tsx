@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, SlidersHorizontal, Zap } from 'lucide-react'
 import { api, type Capabilities, date, file, type GgufInfo, modelName, size, type State } from './api'
+import { MetricHelp } from './MetricDocs'
 import './optimizer.css'
 
 import { TuneResults } from './TuneResults'
@@ -60,6 +61,10 @@ function defaults(props: Props, model: string, layers: number): Settings {
     strategy: 'bayesian',
     budget: 8,
     repeats: 3,
+    prompt: 512,
+    generation: 128,
+    depth: 0,
+    ubatch: null,
     max_rss_mib: null,
     min_prefill: null,
     min_decode: null,
@@ -80,20 +85,47 @@ function Setup({
   waiting: boolean
 }) {
   const { max, caps, data, blocked } = props
-  const [cfg, set] = useState(initial)
+  const [cfg, set] = useState<Settings>(() => ({
+    prompt: 512,
+    generation: 128,
+    depth: 0,
+    ubatch: null,
+    ...initial,
+  }))
   const update = (p: Partial<Settings>) => set((old) => ({ ...old, ...p }))
   const [model] = cfg.models
   const info = meta[model]
   const layers = info?.n_layers || 0
   const gpu = caps?.gpu_offload_supported && caps.supported_flags.device
   const kv = ['flash_attn', 'cache_type_k', 'cache_type_v'].every((k) => caps?.supported_flags[k])
+  const canDepth = !!caps?.supported_flags.depth
+  const canUbatch = !!caps?.supported_flags.ubatch
   const layersAvailable = unique([0, 8, 16, 24, layers + 1, ...cfg.gpu_layers])
     .filter((i) => i <= layers + 1)
     .sort((a, b) => a - b)
   const axes = [cfg.models, cfg.threads, cfg.batches, cfg.gpu_layers, cfg.caches]
   const space = axes.reduce((n, a) => n * a.length, 1)
   const count = Math.min(space, cfg.budget)
+  const minBatch = cfg.batches.length ? Math.min(...cfg.batches) : 8192
+  const prompt = cfg.prompt ?? 512
+  const generation = cfg.generation ?? 128
+  const depth = cfg.depth ?? 0
+  const ubatch = cfg.ubatch ?? null
+  const workloadError = !Number.isInteger(prompt) || prompt < 1 || prompt > 131072
+    ? '输入长度应为 1–131072 之间的整数。'
+    : !Number.isInteger(generation) || generation < 1 || generation > 32768
+      ? '输出长度应为 1–32768 之间的整数。'
+      : !Number.isInteger(depth) || depth < 0 || depth > 131072
+        ? '预填上下文应为 0–131072 之间的整数。'
+        : depth > 0 && !canDepth
+          ? '当前后端不支持预填上下文 (-d)，请设为 0。'
+          : ubatch !== null && (!Number.isInteger(ubatch) || ubatch < 1 || ubatch > minBatch)
+            ? '微批大小应为 1–' + minBatch + ' 之间的整数，或留空自动适配。'
+            : ubatch !== null && !canUbatch
+              ? '当前后端不支持微批 (-ub)，请留空。'
+              : ''
   const valid =
+    !workloadError &&
     space > 0 &&
     (space === 1 ? cfg.budget >= 1 : cfg.budget >= 2) &&
     cfg.budget <= 128 &&
@@ -145,7 +177,7 @@ function Setup({
           </select>
         </label>
         <div className="opt-field">
-          <b>权重量化</b>
+          <b className="row">权重量化 <MetricHelp id="quant_bpw" /></b>
           <div className="opt-choices row wrap">
             {data.models
               .filter((m) => m.path === model || compatible(meta[m.path]))
@@ -162,7 +194,6 @@ function Setup({
                 </button>
               ))}
           </div>
-          <p>自动匹配同模型其他量化版本，支持跨量化联合搜索。</p>
         </div>
         <div className="opt-field">
           <b>CPU 线程数</b>
@@ -203,31 +234,98 @@ function Setup({
               </div>
             </>
           ) : (
-            <p>{caps?.gpu_hint || '当前仅测试 CPU。未检测到可用设备或模型层数。'}</p>
+            <small>{caps?.gpu_hint || '当前仅支持 CPU'}</small>
           )}
         </div>
         <div className="opt-field">
-          <b>批大小 · Batch Size</b>
+          <b className="row">批大小 · Batch Size <MetricHelp id="batch_ubatch" /></b>
           {choices([64, 128, 256, 512, 1024, 2048], cfg.batches, (v) => update({ batches: v }))}
-          <p>测试负载：512 token 输入 + 128 token 生成。</p>
         </div>
         <div className="opt-field">
-          <b>KV 缓存精度</b>
+          <b className="row">KV 缓存精度 <MetricHelp id="kv_cache" /></b>
           {choices<KV>(
             kv ? ['f16', 'q8_0', 'q4_0'] : ['f16'],
             cfg.caches,
             (v) => update({ caches: v }),
             (v) => caches[v],
           )}
-          <p>
-            {kv
-              ? 'K 和 V 使用相同精度。量化缓存同时开启 Flash Attention。'
-              : '当前后端不支持量化 KV 所需的全部参数。'}
-          </p>
+          {!kv && <small>当前后端不支持量化 KV</small>}
+        </div>
+        <div className="opt-field">
+          <div className="row space wrap">
+            <b>推理负载 <small>长度单位为 token</small></b>
+            {(prompt !== 512 || generation !== 128 || depth !== 0 || ubatch !== null) && (
+              <button
+                type="button"
+                className="link"
+                onClick={() => update({ prompt: 512, generation: 128, depth: 0, ubatch: null })}
+              >
+                恢复默认负载
+              </button>
+            )}
+          </div>
+          <div className="opts2">
+            <label>
+              输入长度
+              <input
+                type="number"
+                min={1}
+                max={131072}
+                step={1}
+                value={cfg.prompt || ''}
+                onChange={(e) => update({ prompt: e.target.value === '' ? 0 : Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              输出长度
+              <input
+                type="number"
+                min={1}
+                max={32768}
+                step={1}
+                value={cfg.generation || ''}
+                onChange={(e) => update({ generation: e.target.value === '' ? 0 : Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              预填上下文
+              <input
+                type="number"
+                min={0}
+                max={131072}
+                step={1}
+                disabled={!canDepth && depth === 0}
+                value={cfg.depth != null && cfg.depth >= 0 ? cfg.depth : ''}
+                onChange={(e) => update({ depth: e.target.value === '' ? -1 : Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              微批大小
+              <input
+                type="number"
+                min={1}
+                max={minBatch}
+                step={1}
+                disabled={!canUbatch && ubatch === null}
+                placeholder={'自动 · 最多 ' + Math.min(minBatch, 512)}
+                value={cfg.ubatch ?? ''}
+                onChange={(e) => update({ ubatch: e.target.value === '' ? null : Number(e.target.value) })}
+              />
+            </label>
+          </div>
+          {(!canDepth || !canUbatch) && (
+            <small>
+              {!canDepth && !canUbatch
+                ? '当前后端不支持 -d 预填上下文与 -ub 微批。'
+                : !canDepth
+                  ? '当前后端不支持 -d 预填上下文。'
+                  : '当前后端不支持 -ub 微批。'}
+            </small>
+          )}
         </div>
       </div>
       <div className="card pad tune-side">
-        <h2>优化目标</h2>
+        <h2 className="row">优化目标 <MetricHelp id="balanced_score" /></h2>
         {choices(
           Object.keys(objectives) as (keyof typeof objectives)[],
           [cfg.objective],
@@ -236,11 +334,8 @@ function Setup({
           },
           (v) => objectives[v],
         )}
-        {cfg.objective === 'balanced' && (
-          <p>综合速度按 1 ÷ (512 / 输入速度 + 128 / 生成速度) 比较，单位为组/秒。</p>
-        )}
         <div className="opt-field">
-          <b>搜索策略</b>
+          <b className="row">搜索策略 <MetricHelp id="bayesian_gp" /></b>
           {choices<Strategy>(
             Object.keys(strategies) as Strategy[],
             [cfg.strategy || 'screen'],
@@ -249,11 +344,6 @@ function Setup({
             },
             (v) => strategies[v],
           )}
-          <p>
-            {(cfg.strategy || 'screen') === 'bayesian'
-              ? '前若干组覆盖搜索空间，后续使用高斯过程代理模型（Matérn GP + Expected Improvement）自适应推荐高潜力配置，再进入交替复测。'
-              : '按确定性拉丁覆盖与单因子对照顺序初筛，结果完全可逐次复现。'}
-          </p>
         </div>
         <div className="opts2">
           <label>
@@ -277,7 +367,6 @@ function Setup({
             />
           </label>
         </div>
-        <p>最多初筛 128 组。初筛前两名和合格基线另测 2–10 轮，按复测中位数排名。</p>
         <details className="limits" open>
           <summary>性能约束 · 可选</summary>
           <label>
@@ -312,7 +401,6 @@ function Setup({
               />
             </label>
           </div>
-          <p>不满足约束的配置会自动淘汰。</p>
         </details>
         <div className="tune-base">
           <b>
@@ -320,12 +408,17 @@ function Setup({
           </b>
           {space > 0 && (
             <p>
-              基线取每项首选值 · {info?.quant_type} · {cfg.threads[0]} 线程 · GPU {cfg.gpu_layers[0]} 层 ·
-              批 {cfg.batches[0]} · {caches[cfg.caches[0]]}
+              基线 · {info?.quant_type} · {cfg.threads[0]}T · GPU {cfg.gpu_layers[0]} 层 ·
+              B{cfg.batches[0]}{ubatch != null ? '/UB' + ubatch : ''} · {caches[cfg.caches[0]]} · {prompt}/{generation}
+              {depth > 0 ? ' (预填 ' + depth + ')' : ''}
             </p>
           )}
         </div>
-        {!valid && <p className="warn">每项至少选一个值，检查模型是否可读、初筛上限和复测次数。</p>}
+        {workloadError ? (
+          <p className="warn">{workloadError}</p>
+        ) : !valid && (
+          <p className="warn">每项至少选一个值，检查模型是否可读、初筛上限和复测次数。</p>
+        )}
         {blocked && <p>已有实验正在运行，请等待其结束。</p>}
         {!data.bench && <p>请先配置 llama-bench 后端。</p>}
         <button className="primary" disabled={!ready} onClick={() => launch(cfg)}>
@@ -446,13 +539,11 @@ export function Optimizer(props: Props) {
     <div className="optimizer">
       <div className="row space wrap opt-nav">
         <div className="row wrap">
-          {key && present?.status !== 'running' ? (
+          {key && present?.status !== 'running' && (
             <button className="link" onClick={() => configure()}>
               <ArrowLeft size={16} />
               新建调优
             </button>
-          ) : (
-            <b>先初筛，再交替复测</b>
           )}
           {!key && preset && (
             <button className="link" onClick={() => setPreset(undefined)}>

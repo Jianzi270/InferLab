@@ -10,11 +10,15 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import gpu_monitor
 from .autopilot import AutopilotRequest, AutopilotRunner
 from .capabilities import inspect_bench_capabilities
 from .downloader import download_preset
-from .e001 import experiment as run_e001
+from .e001 import add_workload_args, experiment as run_e001, workload_from_options
 from .fit import FitRequest, FitRunner, Workload, compare_fit_reports, preview
+from .gpu_experiment import ProbeRequest, RunRequest
+from .gpu_export import render_gpu_html, render_gpu_markdown
+from .gpu_profiler import GpuRunner, analyze as analyze_gpu
 from .hardware import snapshot
 from .history import History
 from .leaderboard import (
@@ -22,6 +26,7 @@ from .leaderboard import (
     LeaderboardStore,
     extract_from_e001,
     extract_from_fit,
+    extract_from_gpu_run,
     extract_from_tuning,
 )
 from .optimizer import Optimizer, Search, model_info, recommended_flags
@@ -152,7 +157,8 @@ def _cmd_bench(args) -> int:
     bench = _resolve_bench(ROOT, args.bench)
     logical = os.cpu_count() or 8
     threads = args.threads or [n for n in (1, 2, 4, 8) if n <= logical]
-    folder = run_e001(bench, Path(_resolve_model(args.model, ROOT)), threads, args.repeats, args.output)
+    folder = run_e001(bench, Path(_resolve_model(args.model, ROOT)), threads, args.repeats, args.output,
+                      workload=workload_from_options(vars(args)))
     print(f"Benchmark Completed: {folder.name}")
     return 0
 
@@ -375,6 +381,8 @@ def _cmd_tune(args) -> int:
         max_rss_mib=args.max_rss_mib,
         min_prefill=args.min_prefill,
         min_decode=args.min_decode,
+        **{k: v for k in ("prompt", "generation", "depth", "ubatch")
+           if (v := getattr(args, k, None)) is not None},
     )
     record = _run_tuning_sync(bench, ROOT, args.output, req, verbose=not args.json)
     if args.export:
@@ -436,7 +444,7 @@ def run_suite_spec(spec: dict, root: Path, output: Path, bench: Path | None = No
             logical = os.cpu_count() or 8
             threads = b.get("threads") or [n for n in (1, 2, 4, 8) if n <= logical]
             repeats = int(b.get("repeats", 3))
-            exp_folder = run_e001(bench_path, model_path, threads, repeats, output)
+            exp_folder = run_e001(bench_path, model_path, threads, repeats, output, workload=workload_from_options(b))
             exp_id = exp_folder.name
             record["artifacts"]["experiment_id"] = exp_id
 
@@ -507,7 +515,8 @@ def _cmd_replay(args) -> int:
         old = history.get(target_id)
         if not old:
             raise ValueError(f"未找到实验 {target_id}")
-        new_folder = run_e001(bench, Path(old["model"]), old["threads"], old["repeats"], args.output)
+        new_folder = run_e001(bench, Path(old["model"]), old["threads"], old["repeats"], args.output,
+                              workload=workload_from_options(old.get("workload") or {}))
         history.refresh()
         new_exp = history.get(new_folder.name)
         diff = compare_experiments(old, new_exp)
@@ -571,8 +580,15 @@ def _cmd_publish(args) -> int:
         if not rec:
             raise ValueError(f"未找到自动调优记录 {target_id}")
         entries = extract_from_tuning(rec, profile=prof, price_cny=args.price_cny)
+    elif target_id.startswith("GR-"):
+        gr = GpuRunner(args.output, bench)
+        rec = gr.read("GR", target_id)
+        if not rec:
+            raise ValueError(f"未找到 GPU 实验记录 {target_id}")
+        gprof = next((p for p in gr.history("GP") if p["device"]["uuid"] == rec["uuid"]), None)
+        entries = extract_from_gpu_run(rec, gpu_profile=gprof, price_cny=args.price_cny)
     else:
-        raise ValueError("publish 支持的编号前缀为 F- / E001- / T-")
+        raise ValueError("publish 支持的编号前缀为 F- / E001- / T- / GR-")
 
     if not entries:
         raise ValueError(f"记录 {target_id} 没有可发布的完整实测结果")
@@ -680,6 +696,9 @@ def _cmd_recommend(args) -> int:
         device=args.device,
         prompt=args.prompt,
         generation=args.generation,
+        batch=args.batch,
+        ubatch=args.ubatch,
+        kv_cache=args.kv_cache,
         mirror=args.mirror,
     )
     if args.json:
@@ -790,6 +809,9 @@ def _cmd_autopilot(args) -> int:
             device=args.device,
             prompt=args.prompt,
             generation=args.generation,
+            batch=args.batch,
+            ubatch=args.ubatch,
+            kv_cache=args.kv_cache,
             mirror=args.mirror,
         )
         if args.json:
@@ -816,6 +838,9 @@ def _cmd_autopilot(args) -> int:
         generation=args.generation,
         threads=args.threads,
         repeats=args.repeats,
+        batch=args.batch,
+        ubatch=args.ubatch,
+        kv_cache=args.kv_cache,
         mirror=args.mirror,
         download=not args.no_download,
         run_profile=args.profile,
@@ -873,6 +898,179 @@ def _cmd_autopilot(args) -> int:
     return 0 if final["status"] == "completed" else 1
 
 
+def _resolve_gpu_uuid(selector: str | None, devices: list[dict]) -> str:
+    if not devices:
+        raise RuntimeError(gpu_monitor.error() or "未检测到可用的 NVIDIA GPU")
+    if not selector:
+        return devices[0]["uuid"]
+    if selector.isdigit():
+        idx = int(selector)
+        match = next((d for d in devices if d["index"] == idx), None)
+        if match:
+            return match["uuid"]
+    match = next((d for d in devices if d["uuid"].lower() == selector.lower()), None)
+    if match:
+        return match["uuid"]
+    raise ValueError(f"未找到 GPU 设备：{selector}")
+
+
+def _cmd_gpu(args) -> int:
+    bench = _resolve_bench(ROOT, args.bench)
+    runner = GpuRunner(args.output, bench)
+    action = args.gpu_action
+
+    if action == "doctor":
+        devices = gpu_monitor.devices()
+        samples = {s["uuid"]: s for s in gpu_monitor.sample()}
+        err = gpu_monitor.error()
+        payload = {"devices": devices, "samples": list(samples.values()), "error": err}
+        if args.json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            return 0 if devices else 1
+        if not devices:
+            print(err or "未检测到 NVIDIA GPU")
+            return 1
+        print(f"=== InferLab GPU Doctor ({len(devices)} 台设备) ===")
+        for d in devices:
+            s = samples.get(d["uuid"], {})
+            print(
+                f"  [{d['index']}] {d['name']} ({d.get('architecture') or '—'} SM {d.get('compute_capability') or '—'})"
+                f" · {d.get('memory_total_mib') or '—'} MiB · 理论 {d.get('theoretical_bw_gbs') or '—'} GB/s"
+                f" · 驱动 {d.get('driver_version') or '—'}"
+            )
+            print(
+                f"      实时：利用率 {s.get('util_pct')}% · 显存 {s.get('memory_used_mib')}/{d.get('memory_total_mib')} MiB"
+                f" · 功耗 {s.get('power_w')}/{d.get('power_limit_w')} W · 温度 {s.get('temperature_c')} °C"
+                f" · 核心/显存 {s.get('core_mhz')}/{s.get('memory_mhz')} MHz"
+            )
+        return 0
+
+    if action == "probe":
+        devices = gpu_monitor.devices()
+        target_uuid = _resolve_gpu_uuid(args.device, devices)
+        try:
+            st = runner.start(ProbeRequest(uuid=target_uuid, mode=args.mode))
+            key = st["id"]
+            while runner.busy():
+                time.sleep(0.25)
+            final_st = runner.status()
+        except KeyboardInterrupt:
+            runner.cancel()
+            raise
+        finally:
+            runner.close()
+        if final_st["status"] != "completed":
+            raise RuntimeError(final_st.get("error") or f"GPU 微基准未完成：{final_st['status']}")
+        rec = runner.read("GP", key)
+        if args.json:
+            print(json.dumps(rec, indent=2, ensure_ascii=False))
+            return 0
+        s = rec["summary"]
+        dev = rec["device"]
+        print(f"GPU Profile Saved: {rec['id']} ({rec['mode']}, {rec['duration_s']}s)")
+        print(f"  设备         : {dev['name']} ({dev['architecture']} SM {dev['compute_capability']} · {dev['sm_count']} SM)")
+        print(f"  显存带宽     : Read {s.get('measured_read_gbs')} GB/s / Triad {s.get('measured_triad_gbs')} GB/s (理论 {s.get('theoretical_bw_gbs')} GB/s)")
+        print(f"  多精度峰值   : FP32 {s.get('peak_fp32_tflops')} · TF32 {s.get('peak_tf32_tflops')} · FP16 {s.get('peak_fp16_tflops')} · BF16 {s.get('peak_bf16_tflops')} TFLOP/s · INT8 {s.get('peak_int8_tops')} TOPS")
+        if rec.get("pcie"):
+            pci = rec["pcie"]
+            print(f"  PCIe 传输    : H2D {pci.get('h2d_gbs')} GB/s · D2H {pci.get('d2h_gbs')} GB/s · 双向 {pci.get('bidirectional_gbs')} GB/s")
+        return 0
+
+    if action == "run":
+        devices = gpu_monitor.devices()
+        if args.kind == "multi":
+            uuids = [_resolve_gpu_uuid(d, devices) for d in (args.devices or [str(d["index"]) for d in devices])]
+            levels = []
+        else:
+            uuids = [_resolve_gpu_uuid(args.device, devices)]
+            defaults = {"standard": [], "single": [128, 256, 512], "hybrid": [0, 8, 16, 999], "load": [1, 2, 4]}
+            levels = args.levels or defaults[args.kind]
+        req = RunRequest(
+            kind=args.kind,
+            model=_resolve_model(args.model, ROOT),
+            uuids=uuids,
+            threads=args.threads,
+            batch=args.batch,
+            levels=levels,
+            **{k: v for k in ("prompt", "generation", "depth", "context", "ubatch", "repeats", "kv_cache")
+               if (v := getattr(args, k, None)) is not None},
+        )
+        try:
+            st = runner.start(req)
+            key = st["id"]
+            last_prog = ""
+            while runner.busy():
+                cur = runner.status()
+                if not args.json and cur["progress"] != last_prog:
+                    last_prog = cur["progress"]
+                    print(f"  {last_prog}", flush=True)
+                time.sleep(0.3)
+            final_st = runner.status()
+        except KeyboardInterrupt:
+            runner.cancel()
+            raise
+        finally:
+            runner.close()
+        if final_st["status"] != "completed":
+            raise RuntimeError(final_st.get("error") or f"GPU 测试未完成：{final_st['status']}")
+        rec = runner.read("GR", key)
+        if args.json:
+            print(json.dumps(rec, indent=2, ensure_ascii=False))
+            return 0
+        print(f"GPU Run Saved: {rec['id']} ({rec['kind']}, {rec['device_name']}, {rec['backend']})")
+        for r in rec["rows"]:
+            if r.get("error"):
+                print(f"  × 档位 {r.get('batch') or r.get('layers') or r.get('concurrency')}: {r['error']}")
+            else:
+                tag = (f"Batch {r['batch']}" if rec["kind"] in ("single", "standard")
+                       else f"{r.get('concurrency')} 并发" if rec["kind"] == "load"
+                       else f"{r.get('offloaded')}/{r.get('total_layers') or '—'} 层" if rec["kind"] == "hybrid"
+                       else f"{len(r.get('devices') or [])} 卡")
+                print(f"  ✓ {tag:12}  Decode {r['decode']:.2f} t/s  Prefill {r.get('prefill') or 0:.1f} t/s  VRAM {r.get('peak_mib') or 0:.0f} MiB  功耗 {r.get('avg_power_w') or 0:.1f} W")
+        return 0
+
+    if action == "analyze":
+        runs = runner.history("GR")
+        run = runner.read("GR", args.run_id) if args.run_id else (runs[0] if runs else None)
+        if not run:
+            raise ValueError("未找到可用的 GPU 实验记录（GR-*）")
+        if args.profile:
+            profile = runner.read("GP", args.profile)
+            if not profile:
+                raise ValueError(f"未找到 GPU 硬件快照 {args.profile}")
+        else:
+            profile = next((p for p in runner.history("GP") if p["device"]["uuid"] == run["uuid"]), None)
+        analysis = analyze_gpu(run, profile)
+        if args.out:
+            out_path = Path(args.out)
+            fmt = args.format or ("md" if out_path.suffix.lower() == ".md" else ("json" if out_path.suffix.lower() == ".json" else "html"))
+            if fmt == "md":
+                out_path.write_text(render_gpu_markdown(run, analysis, profile), encoding="utf-8")
+            elif fmt == "json":
+                out_path.write_text(json.dumps({"run": run, "analysis": analysis, "profile": profile}, indent=2, ensure_ascii=False), encoding="utf-8")
+            else:
+                out_path.write_text(render_gpu_html(run, analysis, profile), encoding="utf-8")
+            if not args.json:
+                print(f"Saved GPU report -> {out_path.resolve()}")
+        if args.json:
+            print(json.dumps(analysis, indent=2, ensure_ascii=False))
+            return 0
+        if run["kind"] in ("single", "standard"):
+            bn = analysis["bottleneck"]
+            print(f"=== GPU Analysis: {run['id']} ({run['device_name']}) ===")
+            print(f"  主瓶颈      : {bn['primary_label']} ({bn['primary_confidence']})")
+            print(f"  Decode      : {bn['decode_diagnosis']}")
+            print(f"  Prefill     : {bn['prefill_diagnosis']}")
+            print(f"  上限达成率  : {analysis.get('attainment_pct') or '—'}% (估算 {analysis.get('estimated_tps') or '—'} t/s)")
+        else:
+            print(f"=== GPU Analysis ({run['kind']}): {run['id']} ===")
+            for ins in analysis.get("insights") or []:
+                print(f"  [{ins['severity'].upper()}] {ins['title']}: {ins['detail']}")
+        return 0
+
+    raise ValueError(f"未知 gpu 子命令：{action}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="inferlab", description="InferLab 可重复本地 AI 性能实验与自动优化工具链")
     p.add_argument("--output", type=Path, default=ROOT / "results", help="结果根目录，默认 results")
@@ -891,6 +1089,9 @@ def build_parser() -> argparse.ArgumentParser:
     sf.add_argument("--generation", type=int, help="生成 token 数，默认 128")
     sf.add_argument("--threads", type=int)
     sf.add_argument("--repeats", type=int)
+    sf.add_argument("--batch", type=int, help="逻辑批大小，默认 512")
+    sf.add_argument("--ubatch", type=int, help="微批大小，默认自动")
+    sf.add_argument("--kv-cache", dest="kv_cache", choices=("f16", "q8_0", "q4_0"), help="KV 缓存精度，默认 f16")
     sf.add_argument("--timeout", type=int, help="每次调用的超时秒数，默认 180")
     sf.add_argument("--min-decode", type=float, help="最低生成速度，单位 tokens/s")
 
@@ -901,6 +1102,7 @@ def build_parser() -> argparse.ArgumentParser:
     sb.add_argument("--model", required=True)
     sb.add_argument("--threads", nargs="+", type=int)
     sb.add_argument("--repeats", type=int, default=5)
+    add_workload_args(sb)
 
     sa = sub.add_parser("analyze", help="执行 Roofline 与瓶颈分析，可选导出离线报告")
     sa.add_argument("experiment_id", nargs="?", default=None)
@@ -924,6 +1126,10 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--gpu-layers", nargs="+", type=int, default=None)
     st.add_argument("--batches", nargs="+", type=int, default=None)
     st.add_argument("--caches", nargs="+", choices=("f16", "q8_0", "q4_0"), default=None)
+    st.add_argument("--prompt", type=int, default=None, help="输入 token 数，默认 512")
+    st.add_argument("--generation", type=int, default=None, help="生成 token 数，默认 128")
+    st.add_argument("--depth", type=int, default=None, help="预填上下文深度（token），默认 0")
+    st.add_argument("--ubatch", type=int, default=None, help="微批大小，默认自动适配")
     st.add_argument("--max-rss-mib", type=float, default=None)
     st.add_argument("--min-prefill", type=float, default=None)
     st.add_argument("--min-decode", type=float, default=None)
@@ -935,10 +1141,40 @@ def build_parser() -> argparse.ArgumentParser:
     sr = sub.add_parser("replay", help="按原参数复跑历史 F- / E001- / T- / S- 记录")
     sr.add_argument("id", help="历史实验编号")
 
-    spub = sub.add_parser("publish", help="将已完成的 F- / E001- / T- 记录脱敏发布到排行榜")
-    spub.add_argument("id", help="历史实验编号（F- / E001- / T-）")
+    spub = sub.add_parser("publish", help="将已完成的 F- / E001- / T- / GR- 记录脱敏发布到排行榜")
+    spub.add_argument("id", help="历史实验编号（F- / E001- / T- / GR-）")
     spub.add_argument("--price-cny", type=float, default=None, help="设备参考价（人民币），用于性价比计算")
     spub.add_argument("--push", action="store_true", help="同时推送到 INFERLAB_LEADERBOARD_URL")
+
+    sgpu = sub.add_parser("gpu", help="GPU 硬件监控、CUDA 微基准、单卡/并发/混合推理压测与瓶颈分析")
+    sgpu_sub = sgpu.add_subparsers(dest="gpu_action", required=True)
+    sgpu_sub.add_parser("doctor", help="检查 NVIDIA GPU 规格与 NVML 实时运行状态")
+
+    sg_probe = sgpu_sub.add_parser("probe", help="运行隔离 CUDA/cuBLAS 微基准（显存带宽 / 多精度算力 / 缓存 / PCIe）")
+    sg_probe.add_argument("--device", default=None, help="CUDA 序号或完整 GPU UUID，默认第 0 张卡")
+    sg_probe.add_argument("--mode", choices=("quick", "full"), default="full")
+
+    sg_run = sgpu_sub.add_parser("run", help="运行 GPU 单卡标准/Batch 扫描、并发压测、混合推理或多卡测试")
+    sg_run.add_argument("--kind", choices=("standard", "single", "hybrid", "load", "multi"), default="single")
+    sg_run.add_argument("--model", required=True, help="本地 GGUF 模型路径")
+    sg_run.add_argument("--device", default=None, help="单卡/混合/并发模式下的 GPU 序号或 UUID")
+    sg_run.add_argument("--devices", nargs="+", default=None, help="多卡模式下的多个 GPU 序号或 UUID")
+    sg_run.add_argument("--levels", nargs="+", type=int, default=None, help="Batch / 卸载层数 / 并发数档位列表")
+    sg_run.add_argument("--threads", type=int, default=4, help="宿主 CPU 线程数，默认 4")
+    sg_run.add_argument("--batch", type=int, default=512, help="非 single 模式下的 Batch 大小，默认 512")
+    sg_run.add_argument("--ubatch", type=int, default=None, help="微批大小，默认自动适配")
+    sg_run.add_argument("--prompt", type=int, default=None, help="输入 token 数")
+    sg_run.add_argument("--generation", type=int, default=None, help="生成 token 数")
+    sg_run.add_argument("--depth", type=int, default=None, help="预填上下文深度（token），默认 0")
+    sg_run.add_argument("--context", type=int, default=None, help="并发模式下的每路上下文窗口（token），默认 512")
+    sg_run.add_argument("--repeats", type=int, default=None, help="重复测量次数（standard 默认 5，load 默认 3）")
+    sg_run.add_argument("--kv-cache", dest="kv_cache", choices=("f16", "q8_0", "q4_0"), default=None, help="KV 缓存精度，默认 f16")
+
+    sg_an = sgpu_sub.add_parser("analyze", help="分析 GR-* 实验的 8 维度瓶颈、Roofline 或混合推理，可选导出离线报告")
+    sg_an.add_argument("run_id", nargs="?", default=None, help="GR-* 实验编号（留空取最新）")
+    sg_an.add_argument("--profile", default=None, help="指定同卡 GP-* 硬件快照编号")
+    sg_an.add_argument("--format", choices=("html", "md", "json"), default=None)
+    sg_an.add_argument("--out", default=None, help="导出离线报告路径")
 
     slb = sub.add_parser("leaderboard", help="查看排行榜，或导入 / 导出跨机脱敏 JSON 包")
     slb.add_argument("--view", choices=("cpu", "gpu", "quant", "framework", "value"), default="gpu")
@@ -952,6 +1188,9 @@ def build_parser() -> argparse.ArgumentParser:
     srec.add_argument("--device", default="auto", help="auto / cpu / CUDA0 / Vulkan0")
     srec.add_argument("--prompt", type=int, default=None, help="覆盖推荐输入长度")
     srec.add_argument("--generation", type=int, default=None, help="覆盖推荐生成长度")
+    srec.add_argument("--batch", type=int, default=512, help="逻辑批大小，默认 512")
+    srec.add_argument("--ubatch", type=int, default=None, help="微批大小，默认自动")
+    srec.add_argument("--kv-cache", dest="kv_cache", choices=("f16", "q8_0", "q4_0"), default="f16", help="KV 缓存精度，默认 f16")
     srec.add_argument("--mirror", default="auto", help="下载镜像源：auto / hf-mirror / huggingface / modelscope")
     srec.add_argument("--models-dir", type=Path, default=None, help="模型存放目录，默认 models/")
 
@@ -972,6 +1211,9 @@ def build_parser() -> argparse.ArgumentParser:
     sap.add_argument("--generation", type=int, default=None, help="生成 tokens（留空按硬件档位自动选择）")
     sap.add_argument("--threads", type=int, default=None, help="CPU 线程数（留空自动推荐）")
     sap.add_argument("--repeats", type=int, default=3, help="每项重复测速次数，默认 3")
+    sap.add_argument("--batch", type=int, default=512, help="逻辑批大小，默认 512")
+    sap.add_argument("--ubatch", type=int, default=None, help="微批大小，默认自动")
+    sap.add_argument("--kv-cache", dest="kv_cache", choices=("f16", "q8_0", "q4_0"), default="f16", help="KV 缓存精度，默认 f16")
     sap.add_argument("--mirror", default="auto", help="auto / hf-mirror / huggingface / modelscope / 自定义URL")
     sap.add_argument("--models-dir", type=Path, default=None, help="模型存放目录，默认 models/")
     sap.add_argument("--no-download", action="store_true", help="不下载新模型，仅检验已存在的本地文件")
@@ -995,6 +1237,7 @@ def main(argv=None) -> int:
         "suite": _cmd_suite,
         "replay": _cmd_replay,
         "publish": _cmd_publish,
+        "gpu": _cmd_gpu,
         "leaderboard": _cmd_leaderboard,
         "recommend": _cmd_recommend,
         "download": _cmd_download,

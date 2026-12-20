@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Box, FilePlus2, FolderOpen, Play, Square, SlidersHorizontal, Clock3 } from 'lucide-react'
-import { active, api, modelName, paramsFmt, size, states, type GgufInfo, type State, type Job } from './api'
+import { Box, FilePlus2, FolderOpen, MemoryStick, Play, Square, SlidersHorizontal, Clock3 } from 'lucide-react'
+import { active, api, benchmarkNames, modelName, paramsFmt, size, states, type CpuWorkload, type GgufInfo, type State, type Job } from './api'
+import { useBenchmarkWorkload } from './BenchmarkWorkload'
+import { MetricHelp } from './MetricDocs'
 
 export function AddModel({ select }: { select: (path: string) => void }) {
   const [path, set] = useState('')
@@ -61,7 +63,6 @@ export function Library({ data, select }: { data: State; select: (model: string)
     <>
       <div className="card pad">
         <h2>添加本地模型</h2>
-        <p>可直接读取磁盘上的文件，也可以把 GGUF 放进仓库的 models 目录。只记录文件路径。</p>
         <AddModel select={select} />
       </div>
       <h2 className="section-title">可用模型 · {data.models.length}</h2>
@@ -86,10 +87,15 @@ export function Library({ data, select }: { data: State; select: (model: string)
                 <small>{m.path}</small>
               </div>
             </div>
-            <button onClick={() => select(m.path)}>
-              <Play size={15} />
-              测试模型
-            </button>
+            <div className="row wrap">
+              <a className="btn" href={'#profiler/memory/' + encodeURIComponent(m.path)}>
+                <MemoryStick size={15} />内存占用
+              </a>
+              <button onClick={() => select(m.path)}>
+                <Play size={15} />
+                测试模型
+              </button>
+            </div>
           </div>
         )
       })}
@@ -97,7 +103,7 @@ export function Library({ data, select }: { data: State; select: (model: string)
   )
 }
 
-export type Preset = { model: string; threads: number[]; repeats: number }
+export type Preset = { model: string; threads: number[]; repeats: number; workload?: CpuWorkload }
 
 export function Bench({
   preset,
@@ -114,10 +120,10 @@ export function Bench({
 }) {
   const [model, select] = useState(preset.model)
   const [threads, setThreads] = useState(preset.threads)
-  const [repeats, repeat] = useState(preset.repeats)
+  const workload = useBenchmarkWorkload('E001', { ...preset.workload, repeats: preset.repeats })
   const [error, fail] = useState('')
   const [busy, wait] = useState(false)
-  const total = threads.length * repeats
+  const total = threads.length * workload.repeats
   const chosen = data.models.find((m) => m.path === model)
   function toggle(n: number) {
     setThreads(threads.includes(n) ? threads.filter((t) => t !== n) : [...threads, n].sort((a, b) => a - b))
@@ -126,7 +132,7 @@ export function Bench({
     fail('')
     wait(true)
     try {
-      await api('jobs', { model, threads, repeats })
+      await api('jobs', { model, threads, ...workload.payload })
       submitted()
     } catch (e) {
       fail((e as Error).message)
@@ -135,7 +141,7 @@ export function Bench({
     }
   }
   return (
-    <section className="bench-grid">
+    <section className="bench-grid suite-config">
       <div className="card pad form">
         <h2 className="row">
           <SlidersHorizontal size={19} />
@@ -177,53 +183,40 @@ export function Bench({
           ))}
         </div>
         {threads.some((n) => n > max) && <div className="error">原实验超出本机线程数，请恢复默认。</div>}
-        <label htmlFor="repeats">每组测量次数</label>
-        <div className="row wrap">
-          <input
-            id="repeats"
-            type="number"
-            min={1}
-            max={50}
-            step={1}
-            value={repeats || ''}
-            onChange={(e) => repeat(Number(e.target.value))}
-          />
-          <small>建议测 5 次取中位数，快速检查可设为 1 次。</small>
-        </div>
+        {workload.controls()}
       </div>
       <div className="card pad preview">
-        <h2>测试计划</h2>
+        <div className="row space">
+          <h2 className="row">
+            测试计划
+            <MetricHelp id="e001_e007_protocol" label="E001 测试说明" />
+          </h2>
+        </div>
         <dl>
           <dt>推理后端</dt>
           <dd>llama.cpp · CPU</dd>
-          <dt>输入处理</dt>
-          <dd>512 tokens</dd>
-          <dt>独立生成</dt>
-          <dd>128 tokens</dd>
-          <dt>批大小</dt>
-          <dd>2048</dd>
+          {workload.preview}
           <dt>配置数量</dt>
           <dd>{threads.length} 组</dd>
           <dt>合计测量</dt>
-          <dd>{total} 次</dd>
+          <dd>{workload.warning ? '—' : total + ' 次'}</dd>
         </dl>
-        <p>每次先预热，再分别测量输入和生成。任务按顺序执行，避免同时占用 CPU。</p>
-        {!threads.includes(1) && <p>未选择单线程，本次不计算加速比。</p>}
+        {!threads.includes(1) && <small>未含 1 线程，不计算加速比</small>}
         {!data.bench && <div className="error">未找到 llama-bench，请先配置后端。</div>}
-        {error && <div className="error">{error}</div>}
+        {(workload.warning || error) && <div className="error" role="alert">{workload.warning || error}</div>}
         <button
           className="primary"
           disabled={
             busy ||
             !!data.fitting ||
+            !!data.profiling ||
+            !!data.tuning ||
             !!data.autopiloting ||
             !model ||
             !data.bench ||
             !threads.length ||
             threads.some((t) => t > max) ||
-            !Number.isInteger(repeats) ||
-            repeats < 1 ||
-            repeats > 50
+            !!workload.warning
           }
           onClick={start}
         >
@@ -245,13 +238,17 @@ export function Queue({
   refresh: () => void
 }) {
   const [error, fail] = useState('')
+  const [pending, setPending] = useState<string[]>([])
   async function cancel(id: string) {
     fail('')
+    setPending((ids) => [...ids, id])
     try {
-      await api('jobs/' + id + '/cancel', {})
+      await api('jobs/' + encodeURIComponent(id) + '/cancel', {})
       refresh()
     } catch (e) {
       fail((e as Error).message)
+    } finally {
+      setPending((ids) => ids.filter((value) => value !== id))
     }
   }
   return (
@@ -260,34 +257,47 @@ export function Queue({
       {jobs.length === 0 && (
         <div className="card empty">本次启动后还没有提交任务。此前的实验请在历史记录中查看。</div>
       )}
-      {[...jobs].reverse().map((j) => (
-        <div className="card pad task" key={j.id}>
-          <div className="row space wrap">
-            <h3>{modelName(j.model)}</h3>
-            <span className={'tag ' + j.status}>{states[j.status]}</span>
+      {[...jobs].reverse().map((j) => {
+        const code = j.code || 'E001'
+        const repeated = code === 'E001' || code === 'E002'
+        const cancelling = j.status === 'cancelling' || pending.includes(j.id)
+        const partial = j.status === 'completed' && j.partial
+        const progress = j.status === 'running' || partial
+          ? j.progress || (j.current_threads ? '正在测试 ' + j.current_threads + ' 线程' : '')
+          : ''
+        return (
+          <div className="card pad task" key={j.id}>
+            <div className="row space wrap">
+              <h3>{modelName(j.model)}</h3>
+              <span className={'tag ' + (partial ? 'partial' : j.status)}>
+                {partial ? '部分完成' : states[j.status]}
+              </span>
+            </div>
+            <p>
+              <strong>{code} · {benchmarkNames[code]}</strong>
+              {j.threads.length > 0 && ' · ' + j.threads.join(' / ') + ' 线程'}
+              {repeated && ' · 每组 ' + j.repeats + ' 次'}
+            </p>
+            <progress aria-label={code + ' 测试进度'} value={j.done} max={j.total} />
+            <div className="row space wrap">
+              <span className="row">
+                <Clock3 size={16} />
+                {j.done} / {j.total} {repeated ? '次' : '档'}
+                {progress && ' · ' + progress}
+              </span>
+              {active(j.status) ? (
+                <button onClick={() => cancel(j.id)} disabled={cancelling}>
+                  <Square size={14} />
+                  {cancelling ? '正在取消' : '取消任务'}
+                </button>
+              ) : (
+                j.folder && <button onClick={() => open(j.folder!)}>查看记录</button>
+              )}
+            </div>
+            {j.error && <div className="error">{j.error}</div>}
           </div>
-          <p>
-            {j.threads.join(' / ')} 线程 · 每组 {j.repeats} 次
-          </p>
-          <progress value={j.done} max={j.total} />
-          <div className="row space wrap">
-            <span className="row">
-              <Clock3 size={16} />
-              {j.done} / {j.total} 次{' '}
-              {j.current_threads ? ' · 正在测试 ' + j.current_threads + ' 线程' : ''}
-            </span>
-            {active(j.status) ? (
-              <button onClick={() => cancel(j.id)} disabled={j.status === 'cancelling'}>
-                <Square size={14} />
-                取消任务
-              </button>
-            ) : (
-              j.folder && <button onClick={() => open(j.folder!)}>查看记录</button>
-            )}
-          </div>
-          {j.error && <div className="error">{j.error}</div>}
-        </div>
-      ))}
+        )
+      })}
     </>
   )
 }

@@ -8,13 +8,14 @@ import os
 import subprocess
 import threading
 import time
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from statistics import median
 
-from .bench import DECODE, PREFILL
+from .bench import CpuWorkload
 from .capabilities import ensure_probe_binary, probe_binary
-from .gguf import safe_inspect_gguf, workload_cost
+from .gguf import kv_bytes_per_token, safe_inspect_gguf, workload_cost
 from .hardware import snapshot
 from .runtime import now
 
@@ -477,12 +478,15 @@ def analyze_experiment(
     model_changed = bool(gguf_info and gguf_info["file_bytes"] != file_bytes)
     if model_changed:
         gguf_info = None
-    n_ubatch = int(_positive(backend_info.get("n_ubatch")) or 512)
+    workload = CpuWorkload(**experiment.get("workload", {}))
+    n_ubatch = min(workload.batch, int(_positive(backend_info.get("n_ubatch")) or workload.microbatch))
     fp32 = bool(gguf_info and gguf_info.get("quant_type") in ("ALL_F32", "F32")
                 and set(gguf_info.get("quant_breakdown") or {}) == {"F32"})
 
-    decode_cost = workload_cost(gguf_info, file_bytes, "decode", n_prompt=PREFILL, n_gen=DECODE, n_ubatch=n_ubatch)
-    prefill_cost = workload_cost(gguf_info, file_bytes, "prefill", n_prompt=PREFILL, n_gen=DECODE, n_ubatch=n_ubatch)
+    params = dict(n_prompt=workload.prompt, n_gen=workload.generation,
+                  n_depth=workload.depth, n_ubatch=n_ubatch)
+    decode_cost = workload_cost(gguf_info, file_bytes, "decode", **params)
+    prefill_cost = workload_cost(gguf_info, file_bytes, "prefill", **params)
     split = (gguf_info or {}).get("split_count", 1) > 1
     if split:
         # One GGUF shard cannot represent the entire model's traffic.
@@ -526,7 +530,7 @@ def analyze_experiment(
 
     actual_decode_tps = best_decode["median_tokens_per_s"] if best_decode else None
     actual_prefill_tps = best_prefill["median_tokens_per_s"] if best_prefill else None
-    prefill_latency_ms = (PREFILL / actual_prefill_tps * 1000.0) if (actual_prefill_tps and actual_prefill_tps > 0) else None
+    prefill_latency_ms = workload.prompt / actual_prefill_tps * 1000.0 if actual_prefill_tps else None
 
     decode_attainment = (
         (actual_decode_tps / est_decode_ceiling * 100.0)
@@ -720,25 +724,16 @@ def analyze_experiment(
     active_w = decode_cost["active_weight_bytes"]
     block_bytes = (gguf_info or {}).get("block_weight_bytes")
     single_layer_bytes = int(block_bytes / n_layers) if n_layers and block_bytes and not split else None
-    kv_1k_fp16_mib = None
-    kv_1k_q8_mib = None
-    kv_1k_q4_mib = None
-    if gguf_info and gguf_info.get("n_layers") and gguf_info.get("head_count_kv") and gguf_info.get("head_dim"):
-        kv_width = gguf_info["head_dim"] + (gguf_info.get("value_dim") or gguf_info["head_dim"])
-        elems_1k = gguf_info["n_layers"] * gguf_info["head_count_kv"] * kv_width * 1024
-        kv_1k_fp16_mib = round(elems_1k * 2 / 2**20, 2)
-        # Q8_0 and Q4_0 include a two-byte scale per 32-element block.
-        kv_1k_q8_mib = round(elems_1k * 34 / 32 / 2**20, 2)
-        kv_1k_q4_mib = round(elems_1k * 18 / 32 / 2**20, 2)
+    kv_1k_mib = {k: round(v * 1024 / 2**20, 2) for k, v in kv_bytes_per_token(gguf_info or {}).items()}
 
     cache_analysis = {
         "hierarchy": hierarchy,
         "model_to_l3_ratio": round(active_w / l3_bytes, 1) if active_w and l3_bytes else None,
         "single_layer_mib": round(single_layer_bytes / 2**20, 2) if single_layer_bytes else None,
         "single_layer_fits_l3": bool(single_layer_bytes and l3_bytes and single_layer_bytes <= l3_bytes),
-        "kv_1k_fp16_mib": kv_1k_fp16_mib,
-        "kv_1k_q8_mib": kv_1k_q8_mib,
-        "kv_1k_q4_mib": kv_1k_q4_mib,
+        "kv_1k_fp16_mib": kv_1k_mib.get("f16"),
+        "kv_1k_q8_mib": kv_1k_mib.get("q8_0"),
+        "kv_1k_q4_mib": kv_1k_mib.get("q4_0"),
     }
 
     # --- Automatic Bottleneck Diagnosis & Actionable Insights ---
@@ -874,6 +869,7 @@ def analyze_experiment(
 
     return {
         "experiment_id": experiment["id"],
+        "workload": {**asdict(workload), "ubatch": n_ubatch},
         "profile_id": (selected or {}).get("id"),
         "profile_engine": (selected or {}).get("engine"),
         "profile_started": (selected or {}).get("started"),
@@ -999,6 +995,15 @@ def compare_experiments(base: dict, target: dict) -> dict:
     be, te = base.get("environment") or {}, target.get("environment") or {}
     bb, tb = base.get("backend") or {}, target.get("backend") or {}
     diffs = []
+    bw = CpuWorkload(**base.get("workload", {}))
+    tw = CpuWorkload(**target.get("workload", {}))
+    for label, before, after in (
+        ("输入长度", bw.prompt, tw.prompt), ("生成长度", bw.generation, tw.generation),
+        ("预填深度", bw.depth, tw.depth), ("Batch", bw.batch, tw.batch),
+        ("微批", bb.get("n_ubatch") or bw.microbatch, tb.get("n_ubatch") or tw.microbatch),
+    ):
+        if before != after:
+            diffs.append({"field": label, "base": before, "target": after})
     if Path(base["model"]).name != Path(target["model"]).name:
         diffs.append({"field": "模型文件", "base": Path(base["model"]).name, "target": Path(target["model"]).name})
     if bb.get("build_number") != tb.get("build_number"):

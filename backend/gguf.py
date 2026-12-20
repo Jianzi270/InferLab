@@ -107,6 +107,8 @@ GGML_TYPES = {
     43: ("F8_E4M3", 1, 1),
 }
 
+KV_TYPES = {"f16": 1, "q8_0": 8, "q4_0": 2}
+
 _KEEP_KEYS = {"general.name", "general.architecture", "general.alignment", "general.file_type", "split.count"}
 _KEEP_SUFFIXES = (
     ".context_length",
@@ -117,6 +119,12 @@ _KEEP_SUFFIXES = (
     ".attention.head_count_kv",
     ".attention.key_length",
     ".attention.value_length",
+    ".attention.sliding_window",
+    ".full_attention_interval",
+    ".ssm.conv_kernel",
+    ".ssm.state_size",
+    ".ssm.group_count",
+    ".ssm.inner_size",
     ".expert_count",
     ".expert_used_count",
     ".vocab_size",
@@ -196,6 +204,21 @@ def _tensor_nbytes(numel: int, ggml_type: int) -> int | None:
     return (numel // block_elems) * block_bytes if block_elems > 1 else numel * block_bytes
 
 
+def kv_bytes_per_token(info: dict) -> dict[str, int]:
+    """Single sequence, full context, including the scale in each GGML block."""
+    layers = info.get("kv_layers", info.get("n_layers"))
+    heads, key = info.get("head_count_kv"), info.get("head_dim")
+    value = info.get("value_dim", key)
+    if not all(type(n) is int and n > 0 for n in (layers, heads, key, value)):
+        return {}
+    result = {}
+    for label, gtype in KV_TYPES.items():
+        _, block, nbytes = GGML_TYPES[gtype]
+        if key % block == 0 and value % block == 0:
+            result[label] = layers * heads * (key + value) // block * nbytes
+    return result
+
+
 def inspect_gguf(path: Path) -> dict:
     """Parse a local GGUF file header and return architecture, quant & footprint."""
     file_bytes = path.stat().st_size
@@ -227,7 +250,7 @@ def inspect_gguf(path: Path) -> dict:
             keep = key in _KEEP_KEYS or key.endswith(_KEEP_SUFFIXES)
             if keep:
                 val = _read_value(f, vtype, v1)
-                if not isinstance(val, str) or not val.startswith("<array["):
+                if key.endswith(".attention.head_count_kv") or not isinstance(val, str) or not val.startswith("<array["):
                     meta[key] = val
             else:
                 _skip_value(f, vtype, v1)
@@ -322,7 +345,9 @@ def inspect_gguf(path: Path) -> dict:
     d_model = arch_int("embedding_length")
     d_ff = arch_int("feed_forward_length")
     n_heads = arch_int("attention.head_count")
-    n_kv_heads = arch_int("attention.head_count_kv") or n_heads
+    n_kv_heads = arch_int("attention.head_count_kv")
+    if f"{arch}.attention.head_count_kv" not in meta and "attention.head_count_kv" not in meta:
+        n_kv_heads = n_heads
     head_dim = arch_int("attention.key_length") or (
         d_model // n_heads if d_model and n_heads else None
     )
@@ -330,9 +355,22 @@ def inspect_gguf(path: Path) -> dict:
     context_length = arch_int("context_length")
     vocab_size = arch_int("vocab_size") or vocab_size_from_tokens
 
+    # Hybrid Qwen models keep a fixed FP32 convolution and recurrent state
+    # per sequence. Only full-attention layers allocate a growing KV cache.
+    kv_layers = n_layers
+    recurrent_bytes = None
+    if arch in ("qwen35", "qwen35moe", "qwen3next"):
+        interval = arch_int("full_attention_interval")
+        kv_layers = n_layers // interval if n_layers and interval else None
+        kernel, state = arch_int("ssm.conv_kernel"), arch_int("ssm.state_size")
+        groups, inner = arch_int("ssm.group_count"), arch_int("ssm.inner_size")
+        if kv_layers is not None and kernel and state and groups and inner:
+            conv = (kernel - 1) * (inner + 2 * groups * state)
+            recurrent_bytes = (n_layers - kv_layers) * (conv + inner * state) * 4
+
     bits_per_weight = (total_weight_bytes * 8.0 / total_params) if total_params > 0 else None
 
-    return {
+    info = {
         "version": version,
         "file_bytes": file_bytes,
         "tensor_count": int(tensor_count),
@@ -351,6 +389,9 @@ def inspect_gguf(path: Path) -> dict:
         "split_count": arch_int("split.count") or 1,
         "bits_per_weight": round(bits_per_weight, 2) if bits_per_weight else None,
         "n_layers": n_layers,
+        "kv_layers": kv_layers,
+        "recurrent_bytes": recurrent_bytes,
+        "sliding_window": arch_int("attention.sliding_window"),
         "embedding_length": d_model,
         "feed_forward_length": d_ff,
         "head_count": n_heads,
@@ -362,6 +403,8 @@ def inspect_gguf(path: Path) -> dict:
         "expert_count": expert_count or None,
         "expert_used_count": expert_used or None,
     }
+    info["kv_bytes_per_token"] = kv_bytes_per_token(info)
+    return info
 
 
 def safe_inspect_gguf(path: Path) -> dict | None:
@@ -381,7 +424,7 @@ def workload_cost(
     n_gen: int = 128,
     n_ubatch: int = 512,
     n_depth: int = 0,
-    kv_bytes_per_elem: int = 2,
+    kv_bytes_per_elem: float = 2,
 ) -> dict:
     """Estimate FLOPs/token, bytes/token, and arithmetic intensity (FLOP/Byte).
 
@@ -402,7 +445,7 @@ def workload_cost(
         active_w_bytes = float(model_info["active_weight_bytes"])
         n_layers = model_info.get("n_layers") or 0
         n_heads = model_info.get("head_count") or 0
-        n_kv_heads = model_info.get("head_count_kv") or n_heads
+        n_kv_heads = model_info.get("head_count_kv", n_heads) or 0
         head_dim = model_info.get("head_dim") or 0
         d_model = model_info.get("embedding_length") or (n_heads * head_dim)
         source = "gguf_header"
@@ -414,8 +457,9 @@ def workload_cost(
         source = "file_size_estimate"
 
     value_dim = (model_info or {}).get("value_dim") or head_dim
-    kv_per_token_bytes = n_layers * n_kv_heads * (head_dim + value_dim) * kv_bytes_per_elem
-    attention_per_position = 2.0 * n_layers * n_heads * (head_dim + value_dim)
+    kv_layers = (model_info or {}).get("kv_layers", n_layers) or 0
+    kv_per_token_bytes = kv_layers * n_kv_heads * (head_dim + value_dim) * kv_bytes_per_elem
+    attention_per_position = 2.0 * kv_layers * n_heads * (head_dim + value_dim)
 
     if phase == "decode":
         avg_ctx = n_depth + (n_gen + 1) / 2.0

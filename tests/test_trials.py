@@ -100,3 +100,22 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(result["stderr"], "raw/test.stderr")
         self.execute_mock.side_effect = CancelledError
         self.assertEqual(self.trial()["status"], "cancelled")
+
+    def test_custom_workload_options_and_flag_checks(self):
+        self.flags.update(depth=True, ubatch=True)
+        self.config.update(prompt=1024, generation=64, depth=256, ubatch=128)
+        for row in self.rows:
+            row.update(n_depth=256, n_ubatch=128)
+        self.rows[0].update(n_prompt=0, n_gen=64)
+        self.rows[1].update(n_prompt=1024, n_gen=0)
+        result = self.trial()
+        self.assertEqual(result["status"], "completed", result["error"])
+        args = result["argv"][1:]
+        parsed = dict(zip(args[::2], args[1::2]))
+        self.assertEqual((parsed["-p"], parsed["-n"], parsed["-d"], parsed["-ub"]), ("1024", "64", "256", "128"))
+
+        self.flags["depth"] = False
+        self.assertEqual(self.trial()["status"], "failed")
+        self.flags["depth"] = True
+        self.config["ubatch"] = 1024  # exceeds batch=512
+        self.assertEqual(self.trial()["status"], "failed")

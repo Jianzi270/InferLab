@@ -91,6 +91,44 @@
   background: #14cfB1;
   border-color: #14cfb1;
 }
+.srv-params {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+  gap: 10px 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #ffffff1c;
+}
+.srv-params label {
+  display: block;
+  font-size: 12px;
+  color: #b7d2e4;
+}
+.srv-params input,
+.srv-params select {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  height: 36px;
+  padding: 6px 9px;
+  font-size: 13px;
+  background: #ffffff18;
+  color: #fff;
+  border-color: #ffffff30;
+}
+.srv-params input::placeholder {
+  color: #9ec0d5;
+  font-size: 12px;
+}
+.srv-params select option {
+  color: #162338;
+  background: #fff;
+}
+.srv-param-error {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #fecaca !important;
+}
 .srv-run-card {
   margin-top: 16px;
 }

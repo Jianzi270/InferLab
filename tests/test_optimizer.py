@@ -25,7 +25,7 @@ class PlanTests(unittest.TestCase):
         cpu_count.start()
         self.addCleanup(cpu_count.stop)
         self.flags = dict(ngl=True, batch=True, json_output=True, device=True, cache_type_k=True,
-                          cache_type_v=True, flash_attn=True)
+                          cache_type_v=True, flash_attn=True, depth=True, ubatch=True)
         self.caps = dict(exists=True, supported_flags=self.flags, gpu_devices=["GPU0"])
         self.model = dict(name="Example", architecture="test", total_params=100, n_layers=4)
         self.models = {"base": self.model}
@@ -56,6 +56,7 @@ class PlanTests(unittest.TestCase):
             dict(gpu_layers=[6]), dict(caches=["q9"]), dict(caches=["f16", "f16"]),
             dict(models=["base", "base"]), dict(threads=[1, 2], budget=1), dict(budget=129),
             dict(repeats=1), dict(min_decode=float("nan")), dict(min_prefill=-1), dict(max_rss_mib=0),
+            dict(prompt=0), dict(generation=0), dict(depth=-1), dict(ubatch=1024),
             dict(objective="unsupported"), dict(unexpected=True),
         ]
         for args in invalid:
@@ -66,6 +67,8 @@ class PlanTests(unittest.TestCase):
             (dict(gpu_devices=[]), dict(gpu_layers=[2])),
             (dict(supported_flags=self.flags | {"json_output": False}), {}),
             (dict(supported_flags=self.flags | {"flash_attn": False}), dict(caches=["q4_0"])),
+            (dict(supported_flags=self.flags | {"depth": False}), dict(depth=256)),
+            (dict(supported_flags=self.flags | {"ubatch": False}), dict(ubatch=128)),
         ]:
             with self.subTest(caps=caps), self.assertRaises(ValueError):
                 plan(request(**args), self.models, self.caps | caps)
@@ -100,6 +103,10 @@ class ScoringTests(unittest.TestCase):
     def test_objectives_use_paired_measurements(self):
         samples = [sample(128, 512), sample(64, 1024), sample(256, 256)]
         self.assertAlmostEqual(evaluate(samples, request(objective="balanced"))["score"], 1 / 2.5)
+        self.assertAlmostEqual(
+            evaluate(samples, request(objective="balanced", prompt=1024, generation=64))["score"],
+            1 / 2.5,
+        )
         self.assertEqual(evaluate(samples, request(objective="prefill"))["score"], 512)
 
     def test_only_validation_counts_and_close_ranges_are_reported(self):
@@ -196,3 +203,12 @@ class SearchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_search("A")
         self.assertEqual(self.measure.call_count, 1)
+
+    def test_custom_workload_forwarded_to_measure(self):
+        self.measure.side_effect = [sample(30), sample(32), sample(31)]
+        record = self.run_search("A", repeats=2, prompt=1024, generation=64, depth=512, ubatch=64)
+        self.assertEqual(record["status"], "completed")
+        for call in self.measure.call_args_list:
+            cfg = call.args[2]
+            self.assertEqual((cfg["prompt"], cfg["generation"], cfg["depth"], cfg["ubatch"]), (1024, 64, 512, 64))
+        self.assertNotIn("prompt", self.rows[0]["config"])

@@ -1,11 +1,13 @@
-"""A single worker keeps local E001 runs from benchmarking against each other."""
+"""Serialize all local benchmark workloads so that measured jobs do not overlap."""
 
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import asdict
 from pathlib import Path
 from threading import Event, Lock
 from uuid import uuid4
 
+from .bench import CpuWorkload
 from .e001 import experiment
 
 
@@ -13,45 +15,63 @@ class Queue:
     def __init__(self, bench: Path, output: Path):
         self.bench = bench.resolve()
         self.output = output.resolve()
-        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="E001")
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="benchmark")
         self._lock = Lock()
         self._closed = False
         self._jobs: dict[str, tuple[dict, Event]] = {}
 
-    def submit(self, model: Path, threads: list[int], repeats: int) -> str:
+    def submit(self, model: Path, threads: list[int], repeats: int, **options) -> str:
         if (not threads or any(type(n) is not int or n < 1 for n in threads)
                 or len(set(threads)) != len(threads) or type(repeats) is not int or repeats < 1):
             raise ValueError("线程数必须为不重复的正整数，重复次数必须为正整数")
+        return self._enqueue("E001", str(model.resolve()), threads, repeats, len(threads) * repeats,
+                             CpuWorkload(**options))
+
+    def submit_plan(self, req):
+        from .benchmark_center import CODES, count
+        total = count(req)
+        return self._enqueue(CODES[req.kind], req.model, [req.threads],
+                             total if req.kind == "standard" else 1, total, req)
+
+    def _enqueue(self, code, model, threads, repeats, total, req=None):
         job_id = uuid4().hex
-        job = dict(id=job_id, status="queued", model=str(model.resolve()), threads=list(threads),
-                   repeats=repeats, done=0, total=len(threads) * repeats, folder=None,
-                   error=None, current_threads=None)
+        job = dict(id=job_id, status="queued", code=code, model=model, threads=list(threads),
+                   repeats=repeats, done=0, total=total, folder=None, error=None, current_threads=None)
+        if isinstance(req, CpuWorkload):
+            job["workload"] = asdict(req)
         event = Event()
         with self._lock:
             if self._closed:
                 raise RuntimeError("实验队列已关闭")
             self._jobs[job_id] = (job, event)
-            self._worker.submit(self._run, job, event)
+            self._worker.submit(self._run, job, event, req)
         return job_id
 
     def list(self) -> list[dict]:
         with self._lock:
             return [deepcopy(job) for job, _ in self._jobs.values()]
 
-    def _run(self, job: dict, event: Event):
+    def _run(self, job: dict, event: Event, req=None):
         with self._lock:
             if event.is_set():
                 return
             job["status"] = "running"
 
-        def progress(folder, current_threads, done):
+        def update(**fields):
             with self._lock:
-                job.update(folder=folder, current_threads=current_threads, done=done)
+                job.update(**fields)
+
+        def progress(folder, current_threads, done):
+            update(folder=folder, current_threads=current_threads, done=done)
 
         error = None
         try:
-            experiment(self.bench, Path(job["model"]), job["threads"], job["repeats"],
-                       self.output, cancel=event, progress=progress)
+            if isinstance(req, CpuWorkload):
+                experiment(self.bench, Path(job["model"]), job["threads"], job["repeats"],
+                           self.output, cancel=event, progress=progress, workload=req)
+            else:
+                from .benchmark_center import execute_plan
+                execute_plan(req, self.bench, self.output, event, update)
             status = "completed"
         except (CancelledError, KeyboardInterrupt):
             status = "cancelled"

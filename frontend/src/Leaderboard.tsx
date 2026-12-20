@@ -26,6 +26,7 @@ import {
 } from './api'
 import type { FitSummary } from './fitTypes'
 import type { Brief as TuneBrief } from './tuning'
+import { MetricHelp } from './MetricDocs'
 import './leaderboard.css'
 
 use([BarChart, ScatterChart, GridComponent, LegendComponent, TooltipComponent, SVGRenderer])
@@ -746,8 +747,7 @@ export function Leaderboard({ experiments }: { experiments: Experiment[] }) {
 
         {showPublish && (
           <div className="lb-publish-box">
-            <b>选择本机已完成实验进行脱敏发布</b>
-            <p>自动移除文件路径、主机名与用户名，仅保留硬件规格、模型与实测吞吐指标。</p>
+            <b className="row">脱敏发布本机实测 <MetricHelp id="fit_and_leaderboard" /></b>
             {publishable.length ? (
               <div className="row wrap">
                 <select
@@ -831,22 +831,14 @@ export function Leaderboard({ experiments }: { experiments: Experiment[] }) {
       {activeRows.length > 0 && (
         <section className="card pad section-gap">
           <div className="row space wrap">
-            <div>
-              <h2>
-                {tab === 'cpu' && 'CPU 推理速度排行'}
-                {tab === 'gpu' && '显卡推理速度排行'}
-                {tab === 'quant' && `量化方案精度与速度帕累托图 · ${effectiveModel || '全部模型'}`}
-                {tab === 'framework' && `推理框架与后端对比 · ${effectiveModel || '全部模型'}`}
-                {tab === 'value' && '硬件推理性价比排行（每千元生成速度）'}
-              </h2>
-              <p>
-                {tab === 'quant'
-                  ? '越靠右上角代表精度保留越高且速度越快，气泡面积对应权重体积。'
-                  : tab === 'value'
-                    ? '按 Decode t/s ÷ (参考价 / 1000) 计算，可在下表直接修改任意设备参考价实时重算。'
-                    : '绿色为本机实测，橙色为社区导入，靛蓝为参考基准。'}
-              </p>
-            </div>
+            <h2 className="row">
+              {tab === 'cpu' && 'CPU 推理速度排行'}
+              {tab === 'gpu' && '显卡推理速度排行'}
+              {tab === 'quant' && `量化方案精度与速度 · ${effectiveModel || '全部模型'}`}
+              {tab === 'framework' && `推理框架与后端对比 · ${effectiveModel || '全部模型'}`}
+              {tab === 'value' && '硬件推理性价比排行'}
+              <MetricHelp id={tab === 'quant' ? 'quant_bpw' : 'fit_and_leaderboard'} />
+            </h2>
             <div className="legend row wrap">
               <span>
                 <i style={{ background: '#00a58c' }} />

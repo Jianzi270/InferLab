@@ -5,7 +5,7 @@ from datetime import datetime
 from html import escape
 from pathlib import PureWindowsPath
 
-from .bench import BATCH, DECODE, PREFILL
+from .bench import CpuWorkload
 
 _STYLE = """
 *{box-sizing:border-box}
@@ -117,6 +117,7 @@ def render_html(detail: dict) -> str:
     """Only include selected metadata. Logs, errors and argv may contain private paths."""
     env = detail.get("environment") or {}
     backend = detail.get("backend") or {}
+    workload = CpuWorkload(**detail.get("workload", {}))
     started = datetime.fromisoformat(detail["started"]).isoformat(sep=" ", timespec="seconds")
     # PureWindowsPath recognises both Windows and POSIX path separators.
     model = PureWindowsPath(detail["model"]).name
@@ -148,10 +149,23 @@ def render_html(detail: dict) -> str:
         ("物理内存", _number(ram / 2**30, " GiB") if type(ram) is int else "—"),
         ("llama-bench 构建号 / 提交", f"{build} / {commit}"),
         ("电源", power),
-        ("推理设置", f"CPU · GPU 卸载 0 层 · 批大小 {BATCH}"),
+        ("推理设置", f"CPU · GPU 卸载 0 层 · 预填深度 {workload.depth} token"),
+        ("Batch / 微批", f"{workload.batch} / {workload.microbatch}"),
         ("模型文件大小", f"{int(detail['model_bytes']):,} 字节"),
     ]
     info = "".join(f"<div><dt>{key}</dt><dd>{value}</dd></div>" for key, value in metadata)
+    os_raw = str(env.get("os") or "").lower()
+    is_posix = ("linux" in os_raw) or ("darwin" in os_raw) or ("macos" in os_raw)
+    if is_posix:
+        repro_intro = "在终端中将 bench 和 model 分别设为程序和模型的路径，在 InferLab 根目录执行"
+        repro_cmd = f'python3 -m backend.e001 --bench "$bench" --model "$model" --threads {threads} --repeats {repeats}'
+    else:
+        repro_intro = "在 PowerShell 中将 $bench 和 $model 分别设为程序和模型的路径，在 InferLab 根目录执行"
+        repro_cmd = f"python -m backend.e001 --bench $bench --model $model --threads {threads} --repeats {repeats}"
+    repro_cmd += (f" --prompt {workload.prompt} --generation {workload.generation}"
+                  f" --depth {workload.depth} --batch {workload.batch}")
+    if workload.ubatch is not None:
+        repro_cmd += f" --ubatch {workload.ubatch}"
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -165,13 +179,13 @@ def render_html(detail: dict) -> str:
 <span><b>{len(samples) // 2}</b>次有效测量</span>
 <span><b>{_number(detail.get('peak_mib'), ' MiB')}</b>峰值常驻内存</span></div>
 <section class="charts">
-{_chart(summary, "prefill", "输入处理 · Prefill", PREFILL)}
-{_chart(summary, "decode", "文本生成 · Decode", DECODE)}
+{_chart(summary, "prefill", "输入处理 · Prefill", workload.prompt)}
+{_chart(summary, "decode", "文本生成 · Decode", workload.generation)}
 </section>
 <p>条形长度表示吞吐量中位数，两图各自从零起算。条形下方列出最小值、最大值和测量次数。</p>
 <section><h2>实验环境与复测</h2><dl>{info}</dl>
-<p>在 PowerShell 中将 $bench 和 $model 分别设为程序和模型的路径，在 InferLab 根目录执行</p>
-<pre>python -m backend.e001 --bench $bench --model $model --threads {threads} --repeats {repeats}</pre>
+<p>{repro_intro}</p>
+<pre>{repro_cmd}</pre>
 <p>每组测量前预热。输入处理与生成分别测试，生成阶段不沿用前面的输入。</p></section>
 <section><h2>逐次测量</h2>
 <p>吞吐量单位为 tokens/s。{rss_note}</p>

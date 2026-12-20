@@ -162,6 +162,7 @@ def inspect_bench_capabilities(bench: Path | None, root: Path = ROOT, gpus: list
         "ngl": "-ngl" in flags,
         "batch": "-b" in flags,
         "ubatch": "-ub" in flags,
+        "depth": "-d" in flags,
         "cache_type_k": "-ctk" in flags,
         "cache_type_v": "-ctv" in flags,
         "flash_attn": "-fa" in flags,

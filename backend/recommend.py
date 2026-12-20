@@ -7,6 +7,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from .bench import gguf_header
@@ -95,7 +96,15 @@ def mirror_urls(preset: dict, mirror: str = "auto") -> list[tuple[str, str]]:
     return urls
 
 
-def _estimate_preset(preset: dict, *, gpu: bool, prompt: int, generation: int) -> dict:
+def _estimate_preset(
+    preset: dict,
+    *,
+    gpu: bool,
+    prompt: int,
+    generation: int,
+    kv_cache: str = "f16",
+    linux: bool = False,
+) -> dict:
     """Compute exact estimated weight, KV cache, RAM, and VRAM footprint (MiB)."""
     weights = int(math.ceil(preset.get("size_mib") or (preset["params_b"] * 1e9 * preset["bits_per_weight"] / 8 / _MIB)))
     tokens = prompt + generation
@@ -103,10 +112,11 @@ def _estimate_preset(preset: dict, *, gpu: bool, prompt: int, generation: int) -
     layers = int(preset["n_layers"])
     heads = int(preset["head_count_kv"])
     head_dim = int(preset["head_dim"])
-    kv_mib = math.ceil(padded * layers * heads * (head_dim * 2) * 2 / _MIB)
+    kv_elem_bytes = {"f16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32}.get(kv_cache, 2.0)
+    kv_mib = math.ceil(padded * layers * heads * (head_dim * 2) * kv_elem_bytes / _MIB)
     if gpu:
         vram_mib = weights + kv_mib + _VRAM_OVERHEAD + _VRAM_RESERVE
-        ram_mib = math.ceil(weights / 5) + _RAM_OVERHEAD + _RAM_RESERVE
+        ram_mib = (weights + _RAM_OVERHEAD) if linux else (math.ceil(weights / 5) + _RAM_OVERHEAD + _RAM_RESERVE)
     else:
         vram_mib = 0
         ram_mib = weights + kv_mib + _RAM_OVERHEAD + _RAM_RESERVE
@@ -318,6 +328,9 @@ def recommend_plan(
     device: str = "auto",
     prompt: int | None = None,
     generation: int | None = None,
+    batch: int = 512,
+    ubatch: int | None = None,
+    kv_cache: str = "f16",
     mirror: str = "auto",
 ) -> dict:
     """Analyze server hardware and return recommended model presets, configs, and fit details."""
@@ -325,6 +338,12 @@ def recommend_plan(
         raise ValueError("输入长度必须在 1 到 131072 之间")
     if generation is not None and not (1 <= generation <= 32768):
         raise ValueError("生成长度必须在 1 到 32768 之间")
+    if not (1 <= batch <= 8192):
+        raise ValueError("Batch 大小必须在 1 到 8192 之间")
+    if ubatch is not None and not (1 <= ubatch <= batch):
+        raise ValueError(f"微批大小必须在 1 到 {batch} 之间")
+    if kv_cache not in ("f16", "q8_0", "q4_0"):
+        raise ValueError("KV 缓存精度仅支持 f16 / q8_0 / q4_0")
     info = resources(hw, caps)
     target = _select_compute_target(hw, caps, info, requested_device=device)
     gpu = target["mode"] == "gpu"
@@ -346,14 +365,21 @@ def recommend_plan(
     use_gen = generation if generation is not None else default_gen
     threads = _recommended_threads(hw, gpu=gpu)
 
+    os_raw = str(hw.get("os") or "").strip().lower()
+    linux_host = ("linux" in os_raw) if os_raw else sys.platform.startswith("linux")
+
     presets = load_presets(presets_path)
     evaluated = []
     for preset in presets:
-        est = _estimate_preset(preset, gpu=gpu, prompt=use_prompt, generation=use_gen)
+        est = _estimate_preset(
+            preset, gpu=gpu, prompt=use_prompt, generation=use_gen, kv_cache=kv_cache, linux=linux_host
+        )
         local_match = _match_local_file(preset, local_paths)
         ram_ok = avail_ram is None or est["ram_mib"] <= avail_ram
         vram_ok = (not gpu) or est["vram_mib"] <= vram_budget
-        fits = ram_ok and vram_ok
+        limit = preset.get("context_limit")
+        context_ok = not limit or use_prompt + use_gen <= limit
+        fits = ram_ok and vram_ok and context_ok
 
         # Compute utilization ratio against primary bottleneck memory
         if gpu and vram_budget:
@@ -363,7 +389,9 @@ def recommend_plan(
         else:
             util_pct = None
 
-        if not vram_ok:
+        if not context_ok:
+            reason = f"输入 + 生成共 {use_prompt + use_gen} token，超出上下文上限 {limit}"
+        elif not vram_ok:
             reason = f"预计需 {est['vram_mib']} MiB 显存，当前可用 {vram_budget} MiB"
         elif not ram_ok:
             reason = f"预计需 {est['ram_mib']} MiB 内存，当前可用 {avail_ram} MiB"
@@ -440,8 +468,9 @@ def recommend_plan(
         "repeats": 3,
         "timeout": timeout_s,
         "gpu_layers": 999 if gpu else 0,
-        "batch": 512,
-        "kv_cache": "f16",
+        "batch": batch,
+        "ubatch": ubatch,
+        "kv_cache": kv_cache,
     }
 
     return {

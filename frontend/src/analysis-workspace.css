@@ -1,0 +1,288 @@
+.analysis-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+.analysis-tabs a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 15px 13px;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom: 3px solid transparent;
+  white-space: nowrap;
+}
+.analysis-tabs a:hover,
+.analysis-tabs a[aria-current] {
+  color: var(--blue);
+  border-color: currentColor;
+}
+
+/* Unified 4-KPI Summary Strip (shared by CPU & GPU) */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.kpi-card {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.kpi-card.accent {
+  background: linear-gradient(135deg, #f6f5ff 0%, #effaf8 100%);
+  border-color: #d6d9f5;
+}
+.kpi-card strong {
+  font-size: clamp(17px, 1.6vw, 22px);
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+}
+.kpi-card.accent strong {
+  color: var(--blue);
+}
+.kpi-card small {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+}
+
+/* Unified 4-Topic Segmented Bar (shared by CPU & GPU) */
+.topic-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: #eef2f8;
+  border: 1px solid #e1e7f1;
+}
+.topic-pills {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.topic-pills button {
+  border: 0;
+  background: transparent;
+  color: #4f6078;
+  padding: 7px 13px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.topic-pills button:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.55);
+}
+.topic-pills button.on {
+  background: #ffffff;
+  color: var(--blue);
+  font-weight: 650;
+  box-shadow: 0 1px 4px rgba(17, 29, 50, 0.1);
+}
+.topic-all-btn {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 8px;
+  border: 1px solid #d5deeb;
+  background: #ffffff;
+  color: #4f6078;
+  cursor: pointer;
+}
+.topic-all-btn.on {
+  background: #eeedff;
+  border-color: #b7b4f7;
+  color: var(--blue);
+  font-weight: 600;
+}
+
+/* Live Heartbeat Strip */
+.gpu-heartbeat {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #f6f8fc;
+  border: 1px solid #e5ebf3;
+  font-size: 12.5px;
+  color: #4f6078;
+  gap: 10px;
+}
+.gpu-heartbeat b {
+  color: var(--ink);
+  font-weight: 650;
+}
+.hb-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 650;
+  color: #047864;
+  background: #e5f8f1;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+/* Overview Bridge (CPU <-> GPU <-> PCIe) */
+.overview-stack {
+  display: grid;
+  gap: 18px;
+}
+.bridge-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.bridge-card {
+  background: #f8fafd;
+  border: 1px solid #e6ecf5;
+  border-radius: 11px;
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bridge-card h3 {
+  margin: 0;
+  font-size: 14.5px;
+  color: var(--ink);
+}
+.ratio-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ratio-label {
+  font-size: 12.5px;
+  color: #44526b;
+}
+.ratio-row b {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.ratio-track {
+  height: 8px;
+  border-radius: 99px;
+  background: #e3e9f3;
+  overflow: hidden;
+}
+.ratio-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.35s ease;
+}
+.ratio-row small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.overview-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.overview-pillar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.overview-pillar h3 {
+  margin: 0;
+  font-size: 15.5px;
+}
+.pillar-name {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.pillar-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid #edf0f5;
+  border-bottom: 1px solid #edf0f5;
+}
+.pillar-stats small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.pillar-stats strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.overview-pillar > .btn,
+.overview-pillar > .row:last-child {
+  margin-top: auto;
+}
+
+.experiment-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+.experiment-stack select,
+.experiment-stack input {
+  max-width: 100%;
+  min-width: 0;
+}
+.experiment-table {
+  overflow: auto;
+  margin: 16px 0 8px;
+}
+.experiment-error {
+  white-space: normal;
+  min-width: 200px;
+  color: #ac442a;
+}
+.experiment-stack details {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.experiment-stack summary {
+  cursor: pointer;
+  color: var(--blue);
+}
+.speed-bar {
+  display: grid;
+  gap: 4px;
+  min-width: 90px;
+}
+.speed-bar i {
+  height: 4px;
+  background: var(--teal);
+  border-radius: 4px;
+}
+@media (max-width: 1080px) {
+  .bridge-grid,
+  .overview-cards {
+    grid-template-columns: 1fr;
+  }
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 650px) {
+  .kpi-strip {
+    grid-template-columns: 1fr;
+  }
+  .experiment-stack .pad {
+    padding: 16px;
+  }
+}

@@ -23,6 +23,10 @@ export type Settings = {
   strategy?: Strategy
   budget: number
   repeats: number
+  prompt?: number
+  generation?: number
+  depth?: number
+  ubatch?: number | null
   max_rss_mib: number | null
   min_prefill: number | null
   min_decode: number | null

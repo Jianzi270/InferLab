@@ -46,6 +46,10 @@ class Search(BaseModel):
     strategy: Literal["screen", "bayesian"] = "screen"
     budget: int = Field(default=8, ge=1, le=128)
     repeats: int = Field(default=3, ge=2, le=10)
+    prompt: int = Field(default=PREFILL, ge=1, le=131072)
+    generation: int = Field(default=DECODE, ge=1, le=32768)
+    depth: int = Field(default=0, ge=0, le=131072)
+    ubatch: int | None = Field(default=None, ge=1, le=8192)
     max_rss_mib: float | None = Field(default=None, gt=0)
     min_prefill: float | None = Field(default=None, ge=0)
     min_decode: float | None = Field(default=None, ge=0)
@@ -93,6 +97,13 @@ def plan(req: Search, models: dict[str, dict], caps: dict) -> tuple[int, list[di
         raise ValueError(f"线程数必须在 1 到 {max_threads} 之间")
     if any(b < 1 or b > 8192 for b in req.batches):
         raise ValueError("批大小必须在 1 到 8192 之间")
+    if req.ubatch is not None:
+        if req.ubatch > min(req.batches):
+            raise ValueError("微批大小不能超过所选的最小 Batch")
+        if not flags.get("ubatch"):
+            raise ValueError("设置微批大小需要后端支持 ubatch (-ub)")
+    if req.depth and not flags.get("depth"):
+        raise ValueError("设置预填上下文需要后端支持 depth (-d)")
     if any(g < 0 for g in req.gpu_layers):
         raise ValueError("GPU 卸载层数不能为负数")
 
@@ -190,7 +201,7 @@ def plan(req: Search, models: dict[str, dict], caps: dict) -> tuple[int, list[di
     return total, rows
 
 
-def _paired_score(sample: dict, objective: str) -> float:
+def _paired_score(sample: dict, objective: str, prompt: int = PREFILL, generation: int = DECODE) -> float:
     pref = float(sample["prefill"])
     dec = float(sample["decode"])
     if objective == "decode":
@@ -198,7 +209,7 @@ def _paired_score(sample: dict, objective: str) -> float:
     if objective == "prefill":
         return pref
     if objective == "balanced":
-        return 1.0 / (PREFILL / pref + DECODE / dec)
+        return 1.0 / (prompt / pref + generation / dec)
     raise ValueError(f"不支持的优化目标 {objective}")
 
 
@@ -220,7 +231,7 @@ def evaluate(samples: list[dict], req: Search) -> dict:
         return dict(prefill=prefill, decode=decode, peak_mib=peak_mib, eligible=False,
                     reason=reason, score=0.0, low=0.0, high=0.0)
 
-    scores = [_paired_score(s, req.objective) for s in completed]
+    scores = [_paired_score(s, req.objective, req.prompt, req.generation) for s in completed]
     score = float(median(scores))
     low = float(min(scores))
     high = float(max(scores))
@@ -305,16 +316,25 @@ def _expected_improvement(mu: float, sigma: float, best_y: float, xi: float = 0.
     return max(0.0, imp * _norm_cdf(z) + sigma * _norm_pdf(z))
 
 
+# Per-dimension Matérn-5/2 length scales for [model, threads, batch, gpu_layers, kv_cache].
+# gpu_layers and model create steep throughput cliffs (e.g. CPU vs full GPU offload),
+# so shorter length scales prevent high-throughput GPU points from bleeding into CPU/partial configs.
+_AXIS_LENGTH_SCALES = (0.35, 0.80, 0.80, 0.22, 0.60)
+
+
 class BayesianAdvisor:
-    """Gaussian Process (Matérn 5/2) surrogate with pure-Python RBF fallback."""
+    """Anisotropic ARD Gaussian Process (Matérn 5/2) with NumPy Cholesky & RBF fallbacks."""
 
     def __init__(self, req: Search):
         self.req = req
         self.engine = "rbf-fallback"
         try:
             import numpy  # noqa: F401
-            from sklearn.gaussian_process import GaussianProcessRegressor  # noqa: F401
-            self.engine = "sklearn-gp-matern"
+            try:
+                from sklearn.gaussian_process import GaussianProcessRegressor  # noqa: F401
+                self.engine = "sklearn-gp-matern"
+            except ImportError:
+                self.engine = "numpy-gp-matern"
         except ImportError:
             self.engine = "rbf-fallback"
 
@@ -331,6 +351,8 @@ class BayesianAdvisor:
 
         if self.engine == "sklearn-gp-matern":
             preds = self._predict_sklearn(X_obs, y_norm, X_cand)
+        elif self.engine == "numpy-gp-matern":
+            preds = self._predict_numpy_gp(X_obs, y_norm, X_cand)
         else:
             preds = self._predict_rbf(X_obs, y_norm, X_cand)
 
@@ -356,35 +378,104 @@ class BayesianAdvisor:
         from sklearn.gaussian_process import GaussianProcessRegressor
         from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
 
+        X_tr = np.asarray(X_obs, dtype=float)
+        X_te = np.asarray(X_cand, dtype=float)
+        y_tr = np.asarray(y_norm, dtype=float)
+        dim = X_tr.shape[1]
+        init_ls = list(_AXIS_LENGTH_SCALES[:dim]) + [0.5] * max(0, dim - len(_AXIS_LENGTH_SCALES))
+
         kernel = (
             ConstantKernel(1.0, (1e-2, 1e2))
-            * Matern(length_scale=0.5, length_scale_bounds=(0.05, 5.0), nu=2.5)
+            * Matern(length_scale=init_ls, length_scale_bounds=(0.05, 10.0), nu=2.5)
             + WhiteKernel(noise_level=0.05, noise_level_bounds=(1e-4, 1.0))
         )
-        gp = GaussianProcessRegressor(kernel=kernel, normalize_y=False, n_restarts_optimizer=1, random_state=42)
+        gp = GaussianProcessRegressor(
+            kernel=kernel,
+            normalize_y=False,
+            n_restarts_optimizer=2,
+            random_state=42,
+        )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            gp.fit(np.asarray(X_obs, dtype=float), np.asarray(y_norm, dtype=float))
-            mu, std = gp.predict(np.asarray(X_cand, dtype=float), return_std=True)
+            gp.fit(X_tr, y_tr)
+            mu, std = gp.predict(X_te, return_std=True)
+        return [(float(m), max(float(s), 1e-6)) for m, s in zip(mu, std)]
+
+    @staticmethod
+    def _matern52(A, B, scales):
+        import numpy as np
+
+        diff = (A[:, None, :] - B[None, :, :]) / scales[None, None, :]
+        r2 = np.sum(diff * diff, axis=2)
+        r = np.sqrt(np.maximum(r2, 0.0))
+        s5r = math.sqrt(5.0) * r
+        return (1.0 + s5r + (5.0 / 3.0) * r2) * np.exp(-s5r)
+
+    @classmethod
+    def _predict_numpy_gp(cls, X_obs, y_norm, X_cand):
+        import numpy as np
+
+        X_tr = np.asarray(X_obs, dtype=float)
+        X_te = np.asarray(X_cand, dtype=float)
+        y_tr = np.asarray(y_norm, dtype=float)
+        if len(X_te) == 0:
+            return []
+        n, dim = X_tr.shape
+        base = np.asarray(
+            list(_AXIS_LENGTH_SCALES[:dim]) + [0.5] * max(0, dim - len(_AXIS_LENGTH_SCALES)),
+            dtype=float,
+        )
+        eye = np.eye(n, dtype=float)
+
+        best_lml = -float("inf")
+        best_state = None
+        for mult in (0.6, 1.0, 1.6, 2.5):
+            scales = base * mult
+            K0 = cls._matern52(X_tr, X_tr, scales)
+            for noise in (0.02, 0.08):
+                K = K0 + (noise + 1e-6) * eye
+                try:
+                    L = np.linalg.cholesky(K)
+                except np.linalg.LinAlgError:
+                    continue
+                alpha = np.linalg.solve(L.T, np.linalg.solve(L, y_tr))
+                lml = -0.5 * float(np.dot(y_tr, alpha)) - float(np.sum(np.log(np.diag(L))))
+                if lml > best_lml:
+                    best_lml = lml
+                    best_state = (scales, L, alpha)
+
+        if best_state is None:
+            return cls._predict_rbf(X_obs, y_norm, X_cand)
+
+        scales, L, alpha = best_state
+        K_star = cls._matern52(X_tr, X_te, scales)
+        mu = K_star.T @ alpha
+        V = np.linalg.solve(L, K_star)
+        var = np.maximum(1e-8, 1.0 - np.sum(V * V, axis=0))
+        std = np.sqrt(var)
         return [(float(m), max(float(s), 1e-6)) for m, s in zip(mu, std)]
 
     @staticmethod
     def _predict_rbf(X_obs, y_norm, X_cand):
         out = []
+        scales = _AXIS_LENGTH_SCALES
         for xc in X_cand:
             weights = []
             min_d2 = float("inf")
             for xo in X_obs:
-                d2 = sum((a - b) ** 2 for a, b in zip(xc, xo))
+                d2 = sum(
+                    ((a - b) / (scales[i] if i < len(scales) else 0.5)) ** 2
+                    for i, (a, b) in enumerate(zip(xc, xo))
+                )
                 min_d2 = min(min_d2, d2)
-                weights.append(math.exp(-0.5 * d2 / 0.25))
+                weights.append(math.exp(-0.5 * d2))
             w_sum = sum(weights)
             if w_sum > 1e-9:
                 mu = sum(w * y for w, y in zip(weights, y_norm)) / w_sum
                 var = sum(w * (y - mu) ** 2 for w, y in zip(weights, y_norm)) / w_sum
             else:
                 mu, var = 0.0, 1.0
-            std = math.sqrt(var + (1.0 - math.exp(-0.5 * min_d2 / 0.25)))
+            std = math.sqrt(var + (1.0 - math.exp(-0.5 * min_d2)))
             out.append((mu, max(std, 1e-4)))
         return out
 
@@ -435,6 +526,15 @@ def search(
     observed_gp: list[tuple[dict, float]] = []
     seen_keys: set[tuple] = set()
     n_init = min(max(3, len(req.models) + 1), len(rows)) if bayesian else len(rows)
+    workload: dict = {}
+    if req.prompt != PREFILL:
+        workload["prompt"] = req.prompt
+    if req.generation != DECODE:
+        workload["generation"] = req.generation
+    if req.depth:
+        workload["depth"] = req.depth
+    if req.ubatch is not None:
+        workload["ubatch"] = req.ubatch
 
     for idx, row in enumerate(rows):
         if cancel.is_set():
@@ -450,7 +550,8 @@ def search(
 
         record["current"] = row["id"]
         publish()
-        res = measure(folder, bench, row["config"], f"{row['id']}-screen", cancel, flags)
+        trial_cfg = (row["config"] | workload) if workload else row["config"]
+        res = measure(folder, bench, trial_cfg, f"{row['id']}-screen", cancel, flags)
         sample_rec = dict(res, stage="screen")
         row["samples"].append(sample_rec)
         if res.get("status") == "cancelled":
@@ -500,7 +601,8 @@ def search(
             record["current"] = row["id"]
             record["repeat"] = rep
             publish()
-            res = measure(folder, bench, row["config"], f"{row['id']}-v{rep}", cancel, flags)
+            trial_cfg = (row["config"] | workload) if workload else row["config"]
+            res = measure(folder, bench, trial_cfg, f"{row['id']}-v{rep}", cancel, flags)
             sample_rec = dict(res, stage="validation")
             row["samples"].append(sample_rec)
             if res.get("status") == "cancelled":
@@ -593,10 +695,16 @@ def recommended_flags(record: dict) -> dict | None:
     if not cand:
         return None
     cfg = cand["config"]
+    settings = record.get("settings") or {}
+    prompt = settings.get("prompt", PREFILL)
+    generation = settings.get("generation", DECODE)
+    depth = settings.get("depth", 0)
+    ubatch = settings.get("ubatch")
     server_flags = [
         f"-t {cfg['threads']}",
         f"-ngl {cfg['gpu_layers']}",
         f"-b {cfg['batch']}",
+        *([f"-ub {ubatch}"] if ubatch is not None else []),
         f"-ctk {cfg['kv_cache']}",
         f"-ctv {cfg['kv_cache']}",
     ]
@@ -604,10 +712,12 @@ def recommended_flags(record: dict) -> dict | None:
         server_flags.append("-fa on")
     bench_flags = (
         f"$bench -m $model -t {cfg['threads']} -ngl {cfg['gpu_layers']} -b {cfg['batch']} "
-        f"-ctk {cfg['kv_cache']} -ctv {cfg['kv_cache']}"
+        + (f"-ub {ubatch} " if ubatch is not None else "")
+        + f"-ctk {cfg['kv_cache']} -ctv {cfg['kv_cache']}"
         + (" -fa on" if cfg["kv_cache"] != "f16" else "")
         + (" -dev none" if cfg["gpu_layers"] == 0 else "")
-        + f" -p {PREFILL} -n {DECODE} -r 3 -o json"
+        + (f" -d {depth}" if depth else "")
+        + f" -p {prompt} -n {generation} -r 3 -o json"
     )
     return {
         "winner": winner_id,

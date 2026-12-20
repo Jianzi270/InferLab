@@ -35,6 +35,9 @@ import {
   type ProfileDiff,
   type ProfilerState,
 } from './api'
+import { MetricHelp } from './MetricDocs'
+import { weightSeries } from './quantRoofline'
+import { useWeightReferences } from './WeightReferences'
 
 use([
   LineChart,
@@ -64,6 +67,9 @@ function exportJSON(filename: string, data: HardwareProfile | ProfileAnalysis) {
 function RooflineChart({ analysis }: { analysis: ProfileAnalysis }) {
   const ref = useRef<HTMLDivElement>(null)
   const { roofline } = analysis
+  const { visible, controls } = useWeightReferences(
+    roofline.bw_ceiling_gbs, roofline.compute_ceiling_gflops, 'GFLOP/s', 'FP32',
+  )
   useEffect(() => {
     if (!ref.current || !roofline.curve.length) return
     const chart = init(ref.current, undefined, { renderer: 'svg' })
@@ -76,6 +82,11 @@ function RooflineChart({ analysis }: { analysis: ProfileAnalysis }) {
     const maxY = Math.max(
       roofline.compute_ceiling_gflops || 100,
       ...roofline.points.map((p) => p.achieved_gflops),
+    )
+    const minY = Math.min(
+      1,
+      ...roofline.points.map((p) => p.achieved_gflops).filter((n) => n > 0),
+      ...visible.map((r) => r.rate * 0.6),
     )
 
     chart.setOption({
@@ -127,7 +138,7 @@ function RooflineChart({ analysis }: { analysis: ProfileAnalysis }) {
         type: 'log',
         name: 'GFLOP/s',
         nameTextStyle: { color: '#5b6b82', fontSize: 12, padding: [0, 0, 4, 0] },
-        min: Math.min(1, ...roofline.points.map((p) => p.achieved_gflops).filter((n) => n > 0)),
+        min: minY,
         max: Math.pow(10, Math.ceil(Math.log10(maxY * 1.4))),
         axisLabel: { color: '#68768c', fontSize: 11 },
         splitLine: { lineStyle: { color: '#e9eef4', type: 'dashed' } },
@@ -177,13 +188,14 @@ function RooflineChart({ analysis }: { analysis: ProfileAnalysis }) {
             : undefined,
           data: roofline.curve.map((c) => [c.intensity, c.measured_gflops]),
         },
+        ...weightSeries(visible, minY),
         {
           name: 'Decode 工作点',
           type: 'scatter',
           symbolSize: (_: unknown, p: any) =>
             p.data.meta.threads === analysis.ceiling_comparison.actual_decode_threads ? 15 : 10,
           itemStyle: { color: '#00a58c', borderColor: '#fff', borderWidth: 2 },
-          labelLayout: { moveOverlap: 'shiftY' },
+          labelLayout: { hideOverlap: true },
           label: {
             show: true,
             position: 'right',
@@ -225,9 +237,14 @@ function RooflineChart({ analysis }: { analysis: ProfileAnalysis }) {
       observer.disconnect()
       chart.dispose()
     }
-  }, [analysis])
+  }, [analysis, visible])
 
-  return <div className="chart tall" role="img" aria-label="Roofline 性能模型图" ref={ref} />
+  return (
+    <>
+      <div className="chart tall" role="img" aria-label="Roofline 性能模型图" ref={ref} />
+      {controls}
+    </>
+  )
 }
 
 function BandwidthChart({ profile }: { profile: HardwareProfile }) {
@@ -630,20 +647,19 @@ export function Profiler({
   hardware,
   capabilities,
   benchBusy,
-  onRunBench,
 }: {
   experiments: Experiment[]
   initialExpId?: string
   hardware?: Hardware
   capabilities?: Capabilities
   benchBusy: boolean
-  onRunBench: () => void
 }) {
   const completed = experiments.filter((e) => e.status === 'completed' && e.summary.length > 0)
   const expId = initialExpId ? completed.find((e) => e.id === initialExpId)?.id : completed[0]?.id
   const [profState, setProfState] = useState<ProfilerState>()
   const [selectedProfileId, setSelectedProfileId] = useState('')
   const [scaleMode, setScaleMode] = useState<'efficiency' | 'vs_bw'>('efficiency')
+  const [topic, setTopic] = useState<'roofline' | 'microbench' | 'scaling' | 'arch' | 'all'>('roofline')
   const [error, setError] = useState('')
   const [pollError, setPollError] = useState('')
   const [starting, setStarting] = useState(false)
@@ -752,7 +768,7 @@ export function Profiler({
               ))}
             </select>
           ) : (
-            <button onClick={onRunBench}>先运行一次 E001 跑分</button>
+            <a className="btn" href="#benchmark/E001">前往基准测试 →</a>
           )}
           {profState && profState.history.length > 1 && (
             <select
@@ -870,12 +886,38 @@ export function Profiler({
         <div className="banner">未找到可分析的指定实验，请从列表中选择。</div>
       )}
 
+      {/* Always-visible 4-KPI Summary Strip */}
+      {analysis && c && b && (
+        <section className="kpi-strip section-gap" aria-label="CPU 核心性能摘要">
+          <div className="kpi-card">
+            <small>文本生成 Decode <MetricHelp id="decode" /></small>
+            <strong>{fmtNum(c.actual_decode_tps, 2, ' t/s')}</strong>
+            <small>{c.actual_decode_threads != null ? `@ ${c.actual_decode_threads} 线程 · 有效 ${fmtNum(c.achieved_decode_bw_gbs, 1, ' GB/s')}` : '—'}</small>
+          </div>
+          <div className="kpi-card">
+            <small>输入处理 Prefill <MetricHelp id="prefill" /></small>
+            <strong>{fmtNum(analysis.scaling.rows.filter(r => r.phase === 'prefill').reduce((m, r) => Math.max(m, r.tokens_per_s), 0) || null, 1, ' t/s')}</strong>
+            <small>等效算力 {fmtNum(c.achieved_prefill_gflops, 1, ' GFLOP/s')}</small>
+          </div>
+          <div className="kpi-card">
+            <small>估算上限达成率 <MetricHelp id="attainment" /></small>
+            <strong>{fmtNum(attainment, 1, '%')}</strong>
+            <small>实测读带宽 {fmtNum(c.measured_bw_gbs, 1, ' GB/s')}</small>
+          </div>
+          <div className="kpi-card accent">
+            <small>主瓶颈结论 <MetricHelp id="ridge_point" /></small>
+            <strong>{b.primary_label}</strong>
+            <small>{modelName(analysis.model.name)} · {analysis.model.quant_type || 'GGUF'}</small>
+          </div>
+        </section>
+      )}
+
       {/* Hero Row: Bottleneck Diagnosis + Theoretical vs Measured Ceiling */}
       {analysis && c && b ? (
-        <section className="profiler-hero">
+        <section className="profiler-hero section-gap">
           <div className="card pad diag-card">
             <div className="row space wrap">
-              <h2>性能瓶颈诊断</h2>
+              <h2 className="row">CPU 性能瓶颈诊断 <MetricHelp id="arithmetic_intensity" /></h2>
               <span className={'tag bottleneck-' + b.primary_code}>{b.primary_label}</span>
             </div>
             <div className="diag-block">
@@ -923,7 +965,7 @@ export function Profiler({
 
           <div className="card pad ceiling-card">
             <div className="row space">
-              <h2>理论上限 vs 实测性能</h2>
+              <h2 className="row">理论上限 vs 实测性能 <MetricHelp id="attainment" /></h2>
               <Gauge size={19} className="accent-icon" />
             </div>
             <div className="ceiling-rows">
@@ -995,7 +1037,7 @@ export function Profiler({
                 </small>
               )}
               <div className="row space wrap">
-                <small>512 token 输入 {fmtNum(c.prefill_latency_ms, 0, ' ms')}</small>
+                <small>{analysis?.workload?.prompt ?? 512} token 输入 {fmtNum(c.prefill_latency_ms, 0, ' ms')}</small>
                 <small>等效算力 {fmtNum(c.achieved_prefill_gflops, 1, ' GFLOP/s')}</small>
                 {c.prefill_compute_attainment_pct != null && (
                   <small>FP32 峰值 {fmtNum(c.prefill_compute_attainment_pct, 1, '%')}</small>
@@ -1009,24 +1051,47 @@ export function Profiler({
         !completed.length && (
           <div className="card empty">
             <Activity size={32} />
-            <h3>暂无可分析的基准实验</h3>
-            <p>先运行一次 E001 基准测试，再结合本机硬件微基准进行 Roofline 与瓶颈分析。</p>
+            <h3>暂无可分析的 E001 实验</h3>
+            <a className="btn" href="#benchmark/E001">前往基准测试 →</a>
           </div>
         )
       )}
 
-      {/* Roofline Performance Model */}
-      {analysis && (
+      {/* Symmetric 4-Topic Switcher */}
+      <div className="topic-bar section-gap" role="tablist" aria-label="CPU 分析专题">
+        <div className="topic-pills">
+          {([
+            ['roofline', '① Roofline 模型'],
+            ['microbench', '② 带宽、缓存与算力'],
+            ['scaling', '③ 多线程扩展效率'],
+            ['arch', '④ 架构、SIMD 与回归'],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={topic === key}
+              className={topic === key ? 'on' : ''}
+              onClick={() => setTopic(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className={'topic-all-btn' + (topic === 'all' ? ' on' : '')}
+          onClick={() => setTopic(topic === 'all' ? 'roofline' : 'all')}
+        >
+          {topic === 'all' ? '收起为分页视图' : '展开全部专题'}
+        </button>
+      </div>
+
+      {/* Topic 1: Roofline Performance Model */}
+      {(topic === 'roofline' || topic === 'all') && analysis && (
         <section className="card pad section-gap">
           <div className="row space wrap">
-            <div>
-              <h2>Roofline 性能模型</h2>
-              <p>
-                {analysis.roofline.reference_only
-                  ? '基于实测读带宽与 FP32 峰值绘制（量化模型 FP32 算力作参考）。'
-                  : '基于实测读带宽与 FP32 峰值绘制，定位 Decode 与 Prefill 工作点。'}
-              </p>
-            </div>
+            <h2 className="row">CPU Roofline 性能模型 <MetricHelp id="ridge_point" /></h2>
             <div className="legend row wrap">
               <span>
                 <i style={{ background: '#00a58c' }} />
@@ -1065,68 +1130,143 @@ export function Profiler({
           </div>
         </section>
       )}
+      {topic === 'roofline' && !analysis && (
+        <div className="card empty section-gap">选择一次已完成的 E001 实验并运行硬件微基准后显示 Roofline 性能模型。</div>
+      )}
 
-      {/* Memory Bandwidth & Multi-Thread Scaling Row */}
-      <section className="profiler-two section-gap">
-        <div className="card pad">
-          <div className="row space wrap">
-            <div>
-              <h2>内存带宽测试</h2>
-              <p>
-                {activeProfile?.bandwidth
-                  ? `数组大小 ${size(activeProfile.bandwidth.array_bytes)} · ${activeProfile.bandwidth.isa}`
-                  : '测量持续 DRAM 读 / Copy / Triad 带宽随线程数扩展曲线'}
-              </p>
-            </div>
-            {activeProfile?.summary.measured_read_gbs != null && (
-              <span className="tag completed">
-                {fallback ? '数组求和' : '峰值读'} {activeProfile.summary.measured_read_gbs} GB/s
-              </span>
-            )}
-          </div>
-          {fallback && activeProfile?.bandwidth?.sweep.length ? (
-            <dl className="compact-dl">
-              <dt>数组求和</dt>
-              <dd>{fmtNum(activeProfile.bandwidth.sweep[0].read_gbs, 2, ' GB/s')}</dd>
-              <dt>复制</dt>
-              <dd>{fmtNum(activeProfile.bandwidth.sweep[0].copy_gbs, 2, ' GB/s')}</dd>
-              <dt>Triad</dt>
-              <dd>{fmtNum(activeProfile.bandwidth.sweep[0].triad_gbs, 2, ' GB/s')}</dd>
-            </dl>
-          ) : activeProfile?.bandwidth?.sweep.length ? (
-            <>
-              <div className="legend row">
-                <span>
-                  <i style={{ background: '#00a58c' }} />
-                  持续读 Read
-                </span>
-                <span>
-                  <i style={{ background: '#5856dd' }} />
-                  STREAM Triad
-                </span>
-                <span>
-                  <i style={{ background: '#d97706' }} />
-                  Copy
-                </span>
-                <small>GB/s (10⁹ B/s)</small>
+      {/* Topic 2: Hardware Microbenchmarks (Bandwidth + Cache + FP32 Compute) */}
+      {(topic === 'microbench' || topic === 'all') && (
+        <>
+          <section className="card pad section-gap">
+            <div className="row space wrap">
+              <div className="row wrap">
+                <h2 className="row">内存带宽测试 (DRAM) <MetricHelp id="stream_triad" /></h2>
+                {activeProfile?.bandwidth && (
+                  <small>{size(activeProfile.bandwidth.array_bytes)} · {activeProfile.bandwidth.isa}</small>
+                )}
               </div>
-              <BandwidthChart profile={activeProfile} />
-            </>
-          ) : (
-            <div className="empty">运行硬件微基准后展示多线程内存带宽曲线。</div>
-          )}
-        </div>
-
-        <div className="card pad">
-          <div className="row space wrap">
-            <div>
-              <h2>多线程扩展效率</h2>
-              <p>
-                {scaleMode === 'efficiency'
-                  ? '并行效率 = 相对单线程的加速比 ÷ 线程数'
-                  : '对比 Prefill、Decode 与 DRAM 读带宽的相对单线程加速比'}
-              </p>
+              {activeProfile?.summary.measured_read_gbs != null && (
+                <span className="tag completed">
+                  {fallback ? '数组求和' : '峰值读'} {activeProfile.summary.measured_read_gbs} GB/s
+                </span>
+              )}
             </div>
+            {fallback && activeProfile?.bandwidth?.sweep.length ? (
+              <dl className="compact-dl">
+                <dt>数组求和</dt>
+                <dd>{fmtNum(activeProfile.bandwidth.sweep[0].read_gbs, 2, ' GB/s')}</dd>
+                <dt>复制</dt>
+                <dd>{fmtNum(activeProfile.bandwidth.sweep[0].copy_gbs, 2, ' GB/s')}</dd>
+                <dt>Triad</dt>
+                <dd>{fmtNum(activeProfile.bandwidth.sweep[0].triad_gbs, 2, ' GB/s')}</dd>
+              </dl>
+            ) : activeProfile?.bandwidth?.sweep.length ? (
+              <>
+                <div className="legend row">
+                  <span>
+                    <i style={{ background: '#00a58c' }} />
+                    持续读 Read
+                  </span>
+                  <span>
+                    <i style={{ background: '#5856dd' }} />
+                    STREAM Triad
+                  </span>
+                  <span>
+                    <i style={{ background: '#d97706' }} />
+                    Copy
+                  </span>
+                  <small>GB/s (10⁹ B/s)</small>
+                </div>
+                <BandwidthChart profile={activeProfile} />
+              </>
+            ) : (
+              <div className="empty">运行硬件微基准后展示多线程内存带宽曲线。</div>
+            )}
+          </section>
+
+          <section className="card pad section-gap">
+            <div className="row space wrap">
+              <div className="row wrap">
+                <h2 className="row">Cache 层级性能曲线（L1 / L2 / L3 / DRAM）<MetricHelp id="cache_hierarchy" /></h2>
+                {cacheSweep?.length ? (
+                  <small>{kibFmt(cacheSweep[0].size_kib)} – {kibFmt(cacheSweep[cacheSweep.length - 1].size_kib)}</small>
+                ) : null}
+              </div>
+              {analysis?.roofline.has_profile && analysis.cache_analysis.model_to_l3_ratio != null && (
+                <span className="tag">
+                  模型权重 ≈ L3 的 {analysis.cache_analysis.model_to_l3_ratio}×
+                  {analysis.cache_analysis.single_layer_mib
+                    ? ` · 单层 ${analysis.cache_analysis.single_layer_mib} MiB`
+                    : ''}
+                </span>
+              )}
+            </div>
+            {activeProfile?.cache_sweep?.length ? (
+              <>
+                <CacheSweepChart profile={activeProfile} />
+                <div className="cache-tiers">
+                  {(
+                    [
+                      [
+                        'L1 缓存',
+                        'l1',
+                        activeProfile.summary.cache_hierarchy?.l1d_kib
+                          ? activeProfile.summary.cache_hierarchy.l1d_kib + ' KiB'
+                          : '—',
+                      ],
+                      [
+                        'L2 缓存',
+                        'l2',
+                        activeProfile.summary.cache_hierarchy?.l2_kib
+                          ? kibFmt(activeProfile.summary.cache_hierarchy.l2_kib)
+                          : '—',
+                      ],
+                      [
+                        'L3 共享缓存',
+                        'l3',
+                        activeProfile.summary.cache_hierarchy?.l3_mib
+                          ? activeProfile.summary.cache_hierarchy.l3_mib + ' MiB'
+                          : '—',
+                      ],
+                      ['主存 DRAM', 'dram', memory ? `${memory.type}-${memory.speed_mts}` : '—'],
+                    ] as const
+                  ).map(([title, key, cap]) => {
+                    const stat = activeProfile.summary.cache_levels?.[key]
+                    return (
+                      <div key={key} className="cache-tier">
+                        <div className="row space">
+                          <b>{title}</b>
+                          <small>{cap}</small>
+                        </div>
+                        <div className="tier-nums">
+                          <span>{stat ? `${stat.bw_gbs.toFixed(1)} GB/s` : '—'}</span>
+                          <small>
+                            {stat?.latency_ns != null && stat.latency_ns > 0
+                              ? `${stat.latency_ns.toFixed(1)} ns`
+                              : ''}
+                          </small>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </>
+            ) : (
+              <div className="empty">运行硬件微基准后生成 L1 / L2 / L3 / DRAM 带宽与延迟扫描曲线。</div>
+            )}
+          </section>
+
+          {activeProfile?.compute && activeProfile.compute.sweep.filter((p) => p.threads != null).length > 1 && (
+            <ComputeScalingCard profile={activeProfile} />
+          )}
+        </>
+      )}
+
+      {/* Topic 3: Multi-Thread Scaling Efficiency */}
+      {(topic === 'scaling' || topic === 'all') && (
+        <section className="card pad section-gap">
+          <div className="row space wrap">
+            <h2 className="row">多线程扩展效率与 Amdahl 分析 <MetricHelp id="thread_scaling_amdahl" /></h2>
             <div className="switch">
               <button
                 className={scaleMode === 'efficiency' ? 'on' : ''}
@@ -1161,7 +1301,7 @@ export function Profiler({
               {scaleMode === 'vs_bw' && !hasBwScaling && (
                 <p>没有相同线程数组合的读带宽数据，仅展示推理加速比。</p>
               )}
-              <details className="scaling-details">
+              <details className="scaling-details" open={topic === 'scaling'}>
                 <summary>查看逐线程并行效率、Amdahl 串行比例与同线程带宽上限</summary>
                 <div className="scroll">
                   <table className="mini-table">
@@ -1198,188 +1338,113 @@ export function Profiler({
           ) : (
             <div className="empty">请选择同时包含单线程和多线程完整测量的 E001 实验。</div>
           )}
-        </div>
-      </section>
-
-      {/* Cache Hierarchy Sweep */}
-      <section className="card pad section-gap">
-        <div className="row space wrap">
-          <div>
-            <h2>Cache 层级性能曲线（L1 / L2 / L3 / DRAM）</h2>
-            <p>
-              {cacheSweep?.length
-                ? `工作集 ${kibFmt(cacheSweep[0].size_kib)} – ${kibFmt(cacheSweep[cacheSweep.length - 1].size_kib)} · `
-                : ''}
-              单核扫描 L1 / L2 / L3 / DRAM 顺序读带宽与指针追踪延迟。
-            </p>
-          </div>
-          {analysis?.roofline.has_profile && analysis.cache_analysis.model_to_l3_ratio != null && (
-            <span className="tag">
-              模型权重 ≈ L3 的 {analysis.cache_analysis.model_to_l3_ratio}×
-              {analysis.cache_analysis.single_layer_mib
-                ? ` · 单层 ${analysis.cache_analysis.single_layer_mib} MiB`
-                : ''}
-            </span>
-          )}
-        </div>
-        {activeProfile?.cache_sweep?.length ? (
-          <>
-            <CacheSweepChart profile={activeProfile} />
-            <div className="cache-tiers">
-              {(
-                [
-                  [
-                    'L1 缓存',
-                    'l1',
-                    activeProfile.summary.cache_hierarchy?.l1d_kib
-                      ? activeProfile.summary.cache_hierarchy.l1d_kib + ' KiB'
-                      : '—',
-                  ],
-                  [
-                    'L2 缓存',
-                    'l2',
-                    activeProfile.summary.cache_hierarchy?.l2_kib
-                      ? kibFmt(activeProfile.summary.cache_hierarchy.l2_kib)
-                      : '—',
-                  ],
-                  [
-                    'L3 共享缓存',
-                    'l3',
-                    activeProfile.summary.cache_hierarchy?.l3_mib
-                      ? activeProfile.summary.cache_hierarchy.l3_mib + ' MiB'
-                      : '—',
-                  ],
-                  ['主存 DRAM', 'dram', memory ? `${memory.type}-${memory.speed_mts}` : '—'],
-                ] as const
-              ).map(([title, key, cap]) => {
-                const stat = activeProfile.summary.cache_levels?.[key]
-                return (
-                  <div key={key} className="cache-tier">
-                    <div className="row space">
-                      <b>{title}</b>
-                      <small>{cap}</small>
-                    </div>
-                    <div className="tier-nums">
-                      <span>{stat ? `${stat.bw_gbs.toFixed(1)} GB/s` : '—'}</span>
-                      <small>
-                        {stat?.latency_ns != null && stat.latency_ns > 0
-                          ? `${stat.latency_ns.toFixed(1)} ns`
-                          : ''}
-                      </small>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </>
-        ) : (
-          <div className="empty">运行硬件微基准后生成 L1 / L2 / L3 / DRAM 带宽与延迟扫描曲线。</div>
-        )}
-      </section>
-
-      {/* SIMD + Core Topology + Cache Details */}
-      <section className="profiler-two section-gap">
-        <div className="card pad">
-          <div className="row space">
-            <h2 className="row">
-              <Cpu size={18} />
-              SIMD 指令集与向量化内核
-            </h2>
-            {simd && <span className="tag completed">{simd.simd_width_bits}-bit SIMD</span>}
-          </div>
-          {simd ? (
-            <>
-              <div className="simd-grid">
-                {SIMD_ORDER.map((flag) => {
-                  const on = Boolean(simd.flags[flag])
-                  return (
-                    <span key={flag} className={'simd-pill ' + (on ? 'on' : 'off')}>
-                      {flag}
-                    </span>
-                  )
-                })}
-              </div>
-              <dl className="compact-dl">
-                <dt>处理器厂商</dt>
-                <dd>{simd.vendor}</dd>
-                <dt>标称基准频率</dt>
-                <dd>{simd.base_mhz ? `${(simd.base_mhz / 1000).toFixed(2)} GHz` : '—'}</dd>
-                <dt>当前 llama.cpp CPU 内核</dt>
-                <dd>{capabilities?.active_cpu_dll || '未知'}</dd>
-                <dt>当前 GPU 卸载支持</dt>
-                <dd>
-                  {capabilities?.gpu_devices.length
-                    ? capabilities.gpu_devices.join(', ')
-                    : capabilities
-                      ? '未检测到可用设备'
-                      : '检测中'}
-                </dd>
-              </dl>
-            </>
-          ) : (
-            <p>未检测到 CPUID 指令集信息。</p>
-          )}
-        </div>
-
-        <div className="card pad">
-          <div className="row space">
-            <h2 className="row">
-              <Layers size={18} />
-              核心拓扑与各级缓存规格
-            </h2>
-            {topo?.hybrid && <span className="tag">异构混合架构</span>}
-          </div>
-          {topo ? (
-            <>
-              <div className="topo-pills row wrap">
-                {topo.core_classes.map((cls, i) => (
-                  <div key={cls.efficiency_class} className="topo-pill">
-                    <b>{topo.hybrid ? (i === 0 ? '性能核 P-Core' : '能效核 E-Core') : '物理核心'}</b>
-                    <span>
-                      {cls.physical_cores} 核 · {cls.logical_threads} 线程{cls.smt ? ' (SMT)' : ''}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <table className="mini-table">
-                <thead>
-                  <tr>
-                    <th>层级</th>
-                    <th>类型</th>
-                    <th>单实例容量</th>
-                    <th>数量</th>
-                    <th>缓存行</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {topo.caches.map((c, idx) => (
-                    <tr key={idx}>
-                      <td>L{c.level}</td>
-                      <td>{c.type === 'data' ? '数据' : c.type === 'instruction' ? '指令' : '统一'}</td>
-                      <td>
-                        <b>{cacheFmt(c.size_bytes)}</b>
-                      </td>
-                      <td>× {c.instances}</td>
-                      <td>{c.line_size} B</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          ) : (
-            <p>未读取到缓存拓扑详情。</p>
-          )}
-        </div>
-      </section>
-
-      {/* Empirical FP32 Compute Scaling + Repeatable Diff Comparison */}
-      {activeProfile?.compute && activeProfile.compute.sweep.filter((p) => p.threads != null).length > 1 && (
-        <ComputeScalingCard profile={activeProfile} />
+        </section>
       )}
-      <DiffPanel
-        profiles={profState?.history || []}
-        experiments={completed}
-      />
+
+      {/* Topic 4: Architecture, SIMD & Horizontal Regression Diff */}
+      {(topic === 'arch' || topic === 'all') && (
+        <>
+          <section className="profiler-two section-gap">
+            <div className="card pad">
+              <div className="row space">
+                <h2 className="row">
+                  <Cpu size={18} />
+                  SIMD 指令集与向量化内核
+                  <MetricHelp id="simd_isa" />
+                </h2>
+                {simd && <span className="tag completed">{simd.simd_width_bits}-bit SIMD</span>}
+              </div>
+              {simd ? (
+                <>
+                  <div className="simd-grid">
+                    {SIMD_ORDER.map((flag) => {
+                      const on = Boolean(simd.flags[flag])
+                      return (
+                        <span key={flag} className={'simd-pill ' + (on ? 'on' : 'off')}>
+                          {flag}
+                        </span>
+                      )
+                    })}
+                  </div>
+                  <dl className="compact-dl">
+                    <dt>处理器厂商</dt>
+                    <dd>{simd.vendor}</dd>
+                    <dt>标称基准频率</dt>
+                    <dd>{simd.base_mhz ? `${(simd.base_mhz / 1000).toFixed(2)} GHz` : '—'}</dd>
+                    <dt>当前 llama.cpp CPU 内核</dt>
+                    <dd>{capabilities?.active_cpu_dll || '未知'}</dd>
+                    <dt>当前 GPU 卸载支持</dt>
+                    <dd>
+                      {capabilities?.gpu_devices.length
+                        ? capabilities.gpu_devices.join(', ')
+                        : capabilities
+                          ? '未检测到可用设备'
+                          : '检测中'}
+                    </dd>
+                  </dl>
+                </>
+              ) : (
+                <p>未检测到 CPUID 指令集信息。</p>
+              )}
+            </div>
+
+            <div className="card pad">
+              <div className="row space">
+                <h2 className="row">
+                  <Layers size={18} />
+                  核心拓扑与各级缓存规格
+                </h2>
+                {topo?.hybrid && <span className="tag">异构混合架构</span>}
+              </div>
+              {topo ? (
+                <>
+                  <div className="topo-pills row wrap">
+                    {topo.core_classes.map((cls, i) => (
+                      <div key={cls.efficiency_class} className="topo-pill">
+                        <b>{topo.hybrid ? (i === 0 ? '性能核 P-Core' : '能效核 E-Core') : '物理核心'}</b>
+                        <span>
+                          {cls.physical_cores} 核 · {cls.logical_threads} 线程{cls.smt ? ' (SMT)' : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <table className="mini-table">
+                    <thead>
+                      <tr>
+                        <th>层级</th>
+                        <th>类型</th>
+                        <th>单实例容量</th>
+                        <th>数量</th>
+                        <th>缓存行</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {topo.caches.map((c, idx) => (
+                        <tr key={idx}>
+                          <td>L{c.level}</td>
+                          <td>{c.type === 'data' ? '数据' : c.type === 'instruction' ? '指令' : '统一'}</td>
+                          <td>
+                            <b>{cacheFmt(c.size_bytes)}</b>
+                          </td>
+                          <td>× {c.instances}</td>
+                          <td>{c.line_size} B</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              ) : (
+                <p>未读取到缓存拓扑详情。</p>
+              )}
+            </div>
+          </section>
+
+          <DiffPanel
+            profiles={profState?.history || []}
+            experiments={completed}
+          />
+        </>
+      )}
     </>
   )
 }
@@ -1455,13 +1520,12 @@ function ComputeScalingCard({ profile }: { profile: HardwareProfile }) {
   return (
     <section className="card pad section-gap">
       <div className="row space wrap">
-        <div>
-          <h2>FP32 FMA 算力多线程扩展</h2>
-          <p>
-            {profile.compute?.isa} · 单核 {fmtNum(profile.summary.single_thread_gflops, 1, ' GFLOP/s')} → 峰值{' '}
+        <div className="row wrap">
+          <h2 className="row">FP32 FMA 算力多线程扩展 <MetricHelp id="simd_isa" /></h2>
+          <small>
+            {profile.compute?.isa} · 1T {fmtNum(profile.summary.single_thread_gflops, 1)} → 峰值{' '}
             {fmtNum(profile.summary.peak_compute_gflops, 1, ' GFLOP/s')} @ {profile.summary.peak_compute_threads}T
-            {theo ? `（基频理论估算参考 ${theo} GFLOP/s）` : ''}
-          </p>
+          </small>
         </div>
         <span className="tag completed">峰值 {fmtNum(profile.summary.peak_compute_gflops, 1, ' GFLOP/s')}</span>
       </div>
@@ -1539,13 +1603,10 @@ function DiffPanel({
   return (
     <section className="card pad section-gap">
       <div className="row space wrap">
-        <div>
-          <h2 className="row">
-            <GitCompareArrows size={18} className="accent-icon" />
-            横向对比与回归分析
-          </h2>
-          <p>比较电源方案切换、内存调整或 llama.cpp 版本升级前后的带宽、缓存延迟与推理吞吐变化。</p>
-        </div>
+        <h2 className="row">
+          <GitCompareArrows size={18} className="accent-icon" />
+          横向对比与回归分析
+        </h2>
         <div className="switch">
           <button
             disabled={!canProf}

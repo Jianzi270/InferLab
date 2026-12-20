@@ -6,10 +6,15 @@ import {
   type FitRow, type FitSummary, type Rates, type StartProps,
 } from './fitTypes'
 import { PublishButton } from './Leaderboard'
+import { MetricHelp } from './MetricDocs'
+import { caches } from './tuning'
 
 function conditions(c: FitConfig) {
+  const batch = c.batch ?? 512
+  const kv = caches[c.kv_cache ?? 'f16'] || 'FP16'
   return deviceName(c.device) + ' · 输入 ' + c.prompt + ' / 生成 ' + c.generation +
-    ' tokens · ' + c.threads + ' 线程 · 每项 ' + c.repeats + ' 次'
+    ' tokens · Batch ' + batch + (c.ubatch != null ? ' / 微批 ' + c.ubatch : '') +
+    ' · KV ' + kv + ' · ' + c.threads + ' 线程 · 每项 ' + c.repeats + ' 次'
 }
 
 export function FitHistory({ running }: { running?: string | null }) {
@@ -156,7 +161,7 @@ export function FitResults({ id, start, disabled }: StartProps & { id: string })
       <div className="card fit-plan">
         <div className="row space wrap">
           <div className="row">
-            <h2>实测结果</h2>
+            <h2 className="row">实测结果 <MetricHelp id="fit_and_leaderboard" /></h2>
             <span className={'tag ' + status}>{states[status]}</span>
             <small>{running ? finished + ' / ' + rows.length + ' 项' : success + ' / ' + rows.length + ' 项完成测速'}</small>
           </div>
@@ -180,7 +185,6 @@ export function FitResults({ id, start, disabled }: StartProps & { id: string })
       </div>
       {failure || (report.error && <div className="error">{report.error}</div>)}
       <div className="card table-card section-gap">
-        <div className="fit-hint">速度显示中位数与波动区间（tokens/s），内存与显存为进程采样峰值，展开行可查看后端参数。</div>
         <table className="fit-table fit-results">
           <thead><tr>
             <th>模型 / 设备</th><th>输入 / 生成</th><th>输入 (t/s)</th><th>生成 (t/s)</th>

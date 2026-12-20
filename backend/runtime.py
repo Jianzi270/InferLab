@@ -140,7 +140,7 @@ def monitor(proc, record, cancel=None, *, timeout=None, sample_process=None):
         record.setdefault("rss_note", "进程在首次采样前退出")
 
 
-def execute(folder: Path, record: dict, cancel=None, *, timeout=None, sample_process=None) -> None:
+def execute(folder: Path, record: dict, cancel=None, *, timeout=None, sample_process=None, env=None) -> None:
     """Stream directly to disk so cancellation and nonzero exits retain logs."""
     name = record["id"]
     record.update(started=now(), exit_code=None, peak_rss_bytes=None,
@@ -150,7 +150,8 @@ def execute(folder: Path, record: dict, cancel=None, *, timeout=None, sample_pro
         with (folder / record["stdout"]).open("wb") as out, (folder / record["stderr"]).open("wb") as err:
             if cancel is not None and cancel.is_set():
                 raise CancelledError
-            proc = subprocess.Popen(record["argv"], stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+            proc = subprocess.Popen(record["argv"], stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                    **({"env": env} if env is not None else {}))
             try:
                 if timeout is not None or sample_process is not None:
                     monitor(proc, record, cancel, timeout=timeout, sample_process=sample_process)

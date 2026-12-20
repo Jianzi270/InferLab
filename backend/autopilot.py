@@ -10,9 +10,9 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from threading import Event, RLock
-from typing import Callable
+from typing import Callable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .capabilities import ensure_probe_binary, inspect_bench_capabilities
 from .downloader import download_preset
@@ -32,10 +32,19 @@ class AutopilotRequest(BaseModel):
     generation: int | None = Field(default=None, ge=1, le=32768)
     threads: int | None = Field(default=None, ge=1, le=512)
     repeats: int = Field(default=3, ge=1, le=20)
+    batch: int = Field(default=512, ge=1, le=8192)
+    ubatch: int | None = Field(default=None, ge=1, le=8192)
+    kv_cache: Literal["f16", "q8_0", "q4_0"] = "f16"
     mirror: str = Field(default="auto", min_length=1, max_length=256)
     download: bool = True
     run_profile: bool = False
     publish: bool = False
+
+    @model_validator(mode="after")
+    def check_ubatch(self):
+        if self.ubatch is not None and self.ubatch > self.batch:
+            raise ValueError("微批大小不能超过 Batch 大小")
+        return self
 
 
 def _select_presets(plan: dict, preset_ids: list[str] | None, include_smoke: bool) -> list[dict]:
@@ -106,6 +115,9 @@ class AutopilotRunner:
                 device=req.device,
                 prompt=req.prompt,
                 generation=req.generation,
+                batch=req.batch,
+                ubatch=req.ubatch,
+                kv_cache=req.kv_cache,
                 mirror=req.mirror,
             )
             selected = _select_presets(plan, req.preset_ids, req.include_smoke)
@@ -252,6 +264,9 @@ class AutopilotRunner:
                 threads=wl["threads"],
                 repeats=wl["repeats"],
                 timeout=wl["timeout"],
+                batch=wl.get("batch", 512),
+                ubatch=wl.get("ubatch"),
+                kv_cache=wl.get("kv_cache", "f16"),
             )
             fit_id = self.fit.start(fit_req, hw)
             with self._lock:

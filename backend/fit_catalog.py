@@ -7,9 +7,10 @@ import math
 import os
 import re
 import struct
+import sys
 from pathlib import Path
 
-from .gguf import inspect_gguf
+from .gguf import inspect_gguf, kv_bytes_per_token
 from .runtime import psutil
 
 _MIB = 2**20
@@ -49,6 +50,7 @@ def resources(hw: dict, caps: dict) -> dict:
             pass
     return {
         "cpu": hw.get("cpu") or "未知",
+        "os": hw.get("os"),
         "gpus": [g["name"] for g in hw.get("gpus") or [] if g.get("name")],
         "available_mib": available // _MIB if available is not None else None,
         "total_mib": total // _MIB if total else None,
@@ -56,6 +58,13 @@ def resources(hw: dict, caps: dict) -> dict:
         "bench_path": caps.get("bench_path"),
         "logical_threads": hw.get("logical_threads") or os.cpu_count() or 1,
     }
+
+
+def _is_linux_target(machine: dict) -> bool:
+    os_name = str(machine.get("os") or "").strip().lower()
+    if os_name:
+        return "linux" in os_name
+    return os.name != "nt" and sys.platform.startswith("linux")
 
 
 def _positive_int(value) -> bool:
@@ -78,30 +87,43 @@ def _estimate(info: dict, machine: dict, config: dict, notes: list[str]) -> dict
         return result
     if _positive_int(info.get("weight_bytes")):
         result["weights_mib"] = math.ceil(info["weight_bytes"] / _MIB)
-    layers, heads = info.get("n_layers"), info.get("head_count_kv")
+    layers, heads = info.get("kv_layers", info.get("n_layers")), info.get("head_count_kv")
     key = info.get("head_dim")
     value = info.get("value_dim", key)
-    if all(map(_positive_int, (layers, heads, key, value))):
+    kv = config.get("kv_cache") or "f16"
+    kv_label = {"f16": "FP16", "q8_0": "Q8_0", "q4_0": "Q4_0"}.get(kv, str(kv).upper())
+    per_token = kv_bytes_per_token(info).get(kv)
+    if per_token:
         # Allow for allocation padding without changing the requested workload.
         padded = (tokens + 255) // 256 * 256
-        result["kv_mib"] = math.ceil(padded * layers * heads * (key + value) * 2 / _MIB)
-        notes.append(f"FP16 KV 缓存：{padded} token · {layers} 层 × {heads} KV 头（dim {key}/{value}）。")
+        result["kv_mib"] = math.ceil(padded * per_token / _MIB)
+        notes.append(f"{kv_label} KV 缓存：{padded} token · {layers} 层 × {heads} KV 头（dim {key}/{value}）。")
     weights, kv = result["weights_mib"], result["kv_mib"]
     if weights is None or kv is None:
         result["reason"] = result["reason"] or "缺少权重大小或 KV 缓存参数"
         return result
 
+    recurrent = math.ceil((info.get("recurrent_bytes") or 0) / _MIB)
+    components = "权重 + KV"
+    if recurrent:
+        components += f" + {recurrent} MiB 循环状态"
     device = config["device"]
     gpu = device != "cpu"
     if gpu:
-        notes.append(f"单卡全层卸载：显存 = 权重 + KV + {_VRAM_OVERHEAD + _VRAM_RESERVE} MiB 开销与预留；内存暂存 20% 权重。")
-        result["vram_mib"] = weights + kv + _VRAM_OVERHEAD + _VRAM_RESERVE
-        host = math.ceil(weights / 5)
+        result["vram_mib"] = weights + kv + recurrent + _VRAM_OVERHEAD + _VRAM_RESERVE
+        if _is_linux_target(machine):
+            notes.append(
+                f"单卡全层卸载：显存 = {components} + {_VRAM_OVERHEAD + _VRAM_RESERVE} MiB 开销与预留；"
+                f"Linux mmap 映射权重计入常驻内存，宿主机内存按权重 + {_RAM_OVERHEAD} MiB 估算。"
+            )
+            result["ram_mib"] = weights + _RAM_OVERHEAD
+        else:
+            notes.append(f"单卡全层卸载：显存 = {components} + {_VRAM_OVERHEAD + _VRAM_RESERVE} MiB 开销与预留；内存暂存 20% 权重。")
+            result["ram_mib"] = math.ceil(weights / 5) + _RAM_OVERHEAD + _RAM_RESERVE
     else:
-        host = weights + kv
         result["vram_mib"] = 0
-        notes.append(f"纯 CPU 推理：内存 = 权重 + KV + {_RAM_OVERHEAD + _RAM_RESERVE} MiB 开销与预留。")
-    result["ram_mib"] = host + _RAM_OVERHEAD + _RAM_RESERVE
+        notes.append(f"纯 CPU 推理：内存 = {components} + {_RAM_OVERHEAD + _RAM_RESERVE} MiB 开销与预留。")
+        result["ram_mib"] = weights + kv + recurrent + _RAM_OVERHEAD + _RAM_RESERVE
     if result["status"] == "tight":
         return result
 
@@ -142,7 +164,10 @@ def _catalog(path: Path) -> list[dict]:
                     quant_type=quant if isinstance(quant, str) else None,
                     n_layers=row.get("n_layers"), head_count_kv=row.get("head_count_kv"),
                     head_dim=row.get("head_dim"), context_length=row.get("context_limit"))
-        if (type(params) in (float, int) and 0 < params < 1e9
+        if _positive_int(row.get("size_bytes")):
+            info.update(weight_bytes=row["size_bytes"],
+                        assumption=f"按 GGUF 文件大小估算。{row.get('summary', '')}")
+        elif (type(params) in (float, int) and 0 < params < 1e9
                 and type(bits) in (float, int) and 0 < bits <= 64):
             info.update(weight_bytes=math.ceil(params * 1e9 * bits / 8),
                         assumption=f"参考规格：{params}B 参数 · 平均 {bits} bpw。")
@@ -174,6 +199,9 @@ def candidates(paths: list[Path], resources: dict, config: dict,
                 else "按本地 GGUF 实际权重计算。")
         add(info, path, note)
     if catalog_path is not None:
-        for info in _catalog(catalog_path):
+        entries = _catalog(catalog_path)
+        if catalog_path.name == "fit_catalog.json":
+            entries.extend(_catalog(catalog_path.with_name("model_presets.json")))
+        for info in entries:
             add(info, None, info.get("assumption", "参考规格。"))
     return rows

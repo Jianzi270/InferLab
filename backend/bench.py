@@ -3,12 +3,39 @@
 import json
 import math
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 PREFILL = 512
 DECODE = 128
 BATCH = 2048
 PHASES = {(PREFILL, 0): "prefill", (0, DECODE): "decode"}
+
+
+@dataclass(frozen=True)
+class CpuWorkload:
+    """E001 measures independent prompt and generation phases at the same depth."""
+
+    prompt: int = PREFILL
+    generation: int = DECODE
+    depth: int = 0
+    batch: int = BATCH
+    ubatch: int | None = None
+
+    def __post_init__(self):
+        for field, value, low, high in (
+            ("输入长度", self.prompt, 1, 131072),
+            ("生成长度", self.generation, 1, 32768),
+            ("预填深度", self.depth, 0, 131072),
+            ("Batch", self.batch, 1, 8192),
+            ("微批", self.microbatch, 1, self.batch),
+        ):
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"{field}应为 {low}–{high} 之间的整数")
+
+    @property
+    def microbatch(self):
+        return self.ubatch if self.ubatch is not None else min(512, self.batch)
 
 
 def gguf_header(path: Path) -> bool:
@@ -36,27 +63,39 @@ def check_model(path: Path) -> None:
         raise ValueError("此 GGUF 没有权重张量，请选择完整模型")
 
 
-def benchmark_args(help_text: str, model: Path) -> list[str]:
+def benchmark_args(help_text: str, model: Path, workload: CpuWorkload = CpuWorkload()) -> list[str]:
     flags = set(re.findall(r"(?<!\S)-[\w-]+(?=[,\s]|$)", help_text))
     required = {"-m", "-ngl", "-t", "-p", "-n", "-b", "-r", "-o"}
+    if workload.depth:
+        required.add("-d")
+    if workload.ubatch is not None:
+        required.add("-ub")
     missing = sorted(required - flags)
     if not re.search(r"(?m)(?<!\S)-o[,\s][^\n]*\bjson\b", help_text):
         missing.append("JSON 输出")
     if missing:
         raise ValueError("llama-bench --help 未列出所需选项 " + ", ".join(missing))
-    args = ["-m", str(model), "-ngl", "0", "-b", str(BATCH),
-            "-p", str(PREFILL), "-n", str(DECODE), "-r", "1", "-o", "json"]
+    args = ["-m", str(model), "-ngl", "0", "-b", str(workload.batch),
+            "-p", str(workload.prompt), "-n", str(workload.generation), "-r", "1", "-o", "json"]
+    if workload.depth:
+        args.extend(["-d", str(workload.depth)])
+    if "-ub" in flags:
+        args.extend(["-ub", str(workload.microbatch)])
     if "-dev" in flags:
         args.extend(["-dev", "none"])
+    if "-v" in flags or "--verbose" in flags:
+        # Preserve llama.cpp buffer allocations in the existing sample logs.
+        args.append("-v" if "-v" in flags else "--verbose")
     return args
 
 
-def parse_sample(raw: bytes, threads: int) -> tuple[dict, dict]:
+def parse_sample(raw: bytes, threads: int, workload: CpuWorkload = CpuWorkload()) -> tuple[dict, dict]:
     """Only accept a complete, single-repetition pair, in either order."""
     rows = json.loads(raw)
     if not isinstance(rows, list) or len(rows) != 2:
         raise ValueError("期望 JSON 数组中恰好有两项独立测试")
     rates = {}
+    phases = {(workload.prompt, 0): "prefill", (0, workload.generation): "decode"}
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("测试记录应为 JSON 对象")
@@ -65,11 +104,16 @@ def parse_sample(raw: bytes, threads: int) -> tuple[dict, dict]:
                 raise ValueError(f"缺少或无效的字段 {key}")
         if row["n_threads"] != threads or row["n_gpu_layers"] != 0:
             raise ValueError("返回的线程数或 GPU 层数与 CPU 测试配置不符")
-        if row.get("n_batch", BATCH) != BATCH or row.get("n_depth", 0) != 0:
-            raise ValueError("返回的批大小或上下文深度与实验配置不符")
-        phase = PHASES.get((row["n_prompt"], row["n_gen"]))
+        # Older builds can omit the fields for the original default settings.
+        for key, expected, fallback in (("n_batch", workload.batch, BATCH),
+                                        ("n_depth", workload.depth, 0),
+                                        ("n_ubatch", workload.microbatch, 512 if workload.ubatch is None else None)):
+            value = row.get(key, fallback)
+            if type(value) is not int or value != expected:
+                raise ValueError(f"返回的 {key} 缺失或与 CPU 测试配置不符")
+        phase = phases.get((row["n_prompt"], row["n_gen"]))
         if not phase or phase in rates:
-            raise ValueError(f"需要独立的 pp{PREFILL} 和 tg{DECODE} 结果")
+            raise ValueError(f"需要独立的 pp{workload.prompt} 和 tg{workload.generation} 结果")
         # Every invocation uses -r 1. Older builds may only report avg_ts.
         values = row.get("samples_ts", [row.get("avg_ts")])
         if not isinstance(values, list) or len(values) != 1:

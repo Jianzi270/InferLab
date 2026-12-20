@@ -22,19 +22,26 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .autopilot import AutopilotRequest, AutopilotRunner
-from .bench import check_model
+from .bench import CpuWorkload, check_model
+from . import benchmark_center
 from .capabilities import ensure_probe_binary, inspect_bench_capabilities
 from .downloader import DownloadManager
 from .export import render_html
 from .fit import FitRequest, FitRunner, Workload, preview
 from .gguf import inspect_gguf
+from . import gpu_monitor
+from .gpu_experiment import ProbeRequest, RunRequest
+from .gpu_export import render_gpu_html, render_gpu_markdown
+from .gpu_profiler import GpuRunner, analyze as analyze_gpu
 from .hardware import snapshot
 from .history import History
 from .jobs import Queue
+from .memory_logs import read_memory_logs
 from .leaderboard import (
     LeaderboardStore,
     extract_from_e001,
     extract_from_fit,
+    extract_from_gpu_run,
     extract_from_tuning,
 )
 from .optimizer import (
@@ -71,6 +78,11 @@ class Model(BaseModel):
 class Config(Model):
     threads: list[int] = Field(min_length=1, max_length=64)
     repeats: int = Field(ge=1, le=50)
+    prompt: int = CpuWorkload.prompt
+    generation: int = CpuWorkload.generation
+    depth: int = CpuWorkload.depth
+    batch: int = CpuWorkload.batch
+    ubatch: int | None = None
 
 
 class ProfileRequest(BaseModel):
@@ -81,7 +93,7 @@ class ProfileRequest(BaseModel):
 class PublishRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
     source_id: str = Field(min_length=3, max_length=64)
-    source_type: str | None = Field(default=None, pattern="^(fit|e001|tuning)$")
+    source_type: str | None = Field(default=None, pattern="^(fit|e001|tuning|gpu)$")
     price_cny: float | None = Field(default=None, gt=0)
     push_remote: bool = False
 
@@ -202,6 +214,7 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
     history = History(output)
     profiles = ProfileStore(output)
     profiler = ProfileRunner(root, output)
+    gpu = GpuRunner(output, bench)
     optimizer = Optimizer(output, bench)
     fit = FitRunner(root, output, bench)
     downloads = DownloadManager(models)
@@ -220,6 +233,7 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
         try:
             yield
         finally:
+            gpu.close()
             autopilot.close()
             downloads.close()
             fit.close()
@@ -303,6 +317,13 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
             "history": profiles.list(),
         }
 
+    @app.get("/api/profiler/memory/{key}")
+    def memory_allocations(key: str):
+        record = detail(key) if key.startswith("E001-") else benchmark_record(key)
+        if record.get("status") != "completed":
+            raise HTTPException(400, "请选择已完成的实验")
+        return read_memory_logs(output, key)
+
     @app.get("/api/profiler/profiles/{profile_id}")
     def profiler_detail(profile_id: str):
         item = profiles.get(profile_id)
@@ -314,10 +335,81 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
         return any(j.get("status") in ("queued", "running", "cancelling") for j in app.state.queue.list())
 
     def check_fit_idle():
+        if gpu.busy():
+            raise HTTPException(409, "GPU 性能分析进行中，请等待完成或取消")
         if autopilot.active:
             raise HTTPException(409, "服务器自动检验进行中，请等待完成或取消")
         if fit.active:
             raise HTTPException(409, "模型适配测试进行中，请等待完成或取消")
+
+    @app.get("/api/gpu")
+    def gpu_state(live: bool = False):
+        data = dict(status=gpu.status(), devices=gpu_monitor.devices(),
+                    samples=gpu_monitor.sample(), error=gpu_monitor.error())
+        if not live:
+            data.update(profiles=gpu.history("GP"), runs=gpu.history("GR"))
+        return data
+
+    def start_gpu(req):
+        with scheduling:
+            check_fit_idle()
+            if optimizer.busy() or benchmark_busy() or profiler.status()["status"] == "running":
+                raise HTTPException(409, "请等待当前实验、调优或硬件微基准结束")
+            try:
+                return gpu.start(req)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/gpu/probe", status_code=202)
+    def gpu_probe(req: ProbeRequest):
+        return start_gpu(req)
+
+    @app.post("/api/gpu/run", status_code=202)
+    def gpu_run(req: RunRequest):
+        if req.kind == "context":
+            raise HTTPException(400, "请从基准测试中心提交 E005")
+        if not any(req.model == m["path"] for m in library()):
+            raise HTTPException(400, "请从本地模型库选择有效的 GGUF 模型。")
+        return start_gpu(req)
+
+    @app.post("/api/gpu/cancel")
+    def gpu_cancel():
+        if not gpu.cancel():
+            raise HTTPException(409, "没有运行中的 GPU 任务")
+        return gpu.status()
+
+    @app.get("/api/gpu/analyze/{key}")
+    def gpu_analyze(key: str, profile_id: str | None = None):
+        run = gpu.read("GR", key)
+        profile = gpu.read("GP", profile_id) if profile_id else None
+        if not run or (profile_id and not profile):
+            raise HTTPException(404, "未找到对应的 GPU 实验或快照")
+        try:
+            return analyze_gpu(run, profile)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/gpu/report/{key}")
+    def gpu_report(key: str, format: str = "html", profile_id: str | None = None):
+        run = gpu.read("GR", key)
+        profile = gpu.read("GP", profile_id) if profile_id else None
+        if not run or (profile_id and not profile):
+            raise HTTPException(404, "未找到对应的 GPU 实验或快照")
+        try:
+            analysis = analyze_gpu(run, profile)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        safe = "".join(c for c in key if c in "0123456789-GR")
+        if format == "md":
+            return PlainTextResponse(
+                render_gpu_markdown(run, analysis, profile),
+                media_type="text/markdown; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="InferLab-GPU-{safe}.md"'},
+            )
+        return HTMLResponse(
+            render_gpu_html(run, analysis, profile),
+            headers={"Content-Disposition": f'attachment; filename="InferLab-GPU-{safe}.html"'},
+        )
 
     @app.post("/api/fit/preview")
     def fit_preview(req: Workload):
@@ -417,9 +509,11 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
     def state():
         jobs = app.state.queue.list()
         history.refresh()
-        return dict(history=history.list(), jobs=jobs, models=library(), tuning=optimizer.active, fitting=fit.active,
+        return dict(history=history.list(), benchmarks=benchmark_center.history(output),
+                    jobs=jobs, models=library(), tuning=optimizer.active, fitting=fit.active,
                     autopiloting=autopilot.active, downloading=downloads.active_ids(),
-                    profiling=profiler.status()["status"] == "running",
+                    profiling=profiler.status()["status"] == "running" or gpu.busy(),
+                    gpu_job=gpu.status()["kind"] if gpu.busy() else None,
                     bench=str(bench) if bench.is_file() else None)
 
     @app.get("/api/tuning")
@@ -531,6 +625,29 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
                     f.write(str(path) + "\n")
         return {"path": str(path)}
 
+    @app.get("/api/benchmarks/{key}")
+    def benchmark_record(key: str):
+        record = benchmark_center.detail(output, key)
+        if record is None:
+            raise HTTPException(404, "未找到这次实验的记录")
+        return record
+
+    @app.post("/api/benchmarks", status_code=202)
+    def queue_plan(req: RunRequest):
+        with scheduling:
+            check_fit_idle()
+            if optimizer.busy() or profiler.status()["status"] == "running":
+                raise HTTPException(409, "请等待自动调优或硬件微基准结束")
+            if not bench.is_file():
+                raise HTTPException(400, "未找到 llama-bench，请先配置推理后端")
+            if not any(req.model == m["path"] for m in library()):
+                raise HTTPException(400, "请从模型库选择有效的 GGUF 模型")
+            if req.threads > (os.cpu_count() or 512):
+                raise HTTPException(400, "线程数不应超过本机逻辑线程数")
+            if req.uuids and not set(req.uuids).issubset(d["uuid"] for d in gpu_monitor.devices()):
+                raise HTTPException(400, "所选 GPU 不可用，请刷新后重新选择")
+            return {"id": app.state.queue.submit_plan(req)}
+
     @app.post("/api/jobs", status_code=202)
     def submit(config: Config):
         with scheduling:
@@ -548,7 +665,12 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
         if min(threads) < 1 or max(threads) > (os.cpu_count() or 256) or len(set(threads)) != len(threads):
             raise HTTPException(400, "线程数应在逻辑线程范围内且不重复")
         path = local_model(config.model)
-        return {"id": app.state.queue.submit(path, threads, config.repeats)}
+        options = config.model_dump(exclude={"model", "threads", "repeats"}, exclude_unset=True)
+        try:
+            CpuWorkload(**options)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"id": app.state.queue.submit(path, threads, config.repeats, **options)}
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel(job_id: str):
@@ -604,8 +726,10 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
                 kind = "e001"
             elif req.source_id.startswith("T-"):
                 kind = "tuning"
+            elif req.source_id.startswith("GR-"):
+                kind = "gpu"
             else:
-                raise HTTPException(400, "不支持的实验编号前缀，需为 F- / E001- / T-")
+                raise HTTPException(400, "不支持的实验编号前缀，需为 F- / E001- / T- / GR-")
 
         prof = profiles.latest()
         if kind == "fit":
@@ -616,6 +740,12 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
         elif kind == "e001":
             rec = detail(req.source_id)
             entries = extract_from_e001(rec, profile=prof, price_cny=req.price_cny)
+        elif kind == "gpu":
+            rec = gpu.read("GR", req.source_id)
+            if not rec:
+                raise HTTPException(404, "未找到 GPU 实验记录")
+            gprof = next((p for p in gpu.history("GP") if p["device"]["uuid"] == rec["uuid"]), None)
+            entries = extract_from_gpu_run(rec, gpu_profile=gprof, price_cny=req.price_cny)
         else:
             rec = optimizer.get(req.source_id)
             if not rec:
@@ -655,6 +785,9 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
         device: str = "auto",
         prompt: int | None = None,
         generation: int | None = None,
+        batch: int = 512,
+        ubatch: int | None = None,
+        kv_cache: str = "f16",
         mirror: str = "auto",
     ):
         presets_file = root / "benchmarks" / "model_presets.json"
@@ -667,6 +800,9 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
                 device=device,
                 prompt=prompt,
                 generation=generation,
+                batch=batch,
+                ubatch=ubatch,
+                kv_cache=kv_cache,
                 mirror=mirror,
             )
         except ValueError as exc:
@@ -726,7 +862,7 @@ def create_app(root=ROOT, bench=None, output=None, models=None, *, allow_remote:
 
     @app.get("/api/health")
     def health():
-        return {"app": "InferLab", "fit": 1, "leaderboard": 1, "autopilot": 1}
+        return {"app": "InferLab", "fit": 1, "leaderboard": 1, "autopilot": 1, "benchmarks": 1, "memory": 1, "workloads": 1}
 
     dist = root / "frontend" / "dist"
     if dist.is_dir():
@@ -765,7 +901,7 @@ def main():
             flush=True,
         )
     with socket.socket() as sock:
-        for port in ([args.port] if args.port is not None else [8765, 8766]):
+        for port in ([args.port] if args.port is not None else [8765, 8766, 8767]):
             display_host = "127.0.0.1" if bind_host in ("0.0.0.0", "::") else bind_host
             url = f"http://{display_host}:{port}/"
             try:
@@ -780,7 +916,7 @@ def main():
                 except (ValueError, OSError):
                     health = {}
                 if (isinstance(health, dict) and health.get("app") == "InferLab"
-                        and health.get("fit") == 1 and not (args.bench or args.output or args.models_dir)):
+                        and health.get("workloads") == 1 and not (args.bench or args.output or args.models_dir)):
                     print(f"InferLab  {url}", flush=True)
                     if args.open:
                         webbrowser.open(url)

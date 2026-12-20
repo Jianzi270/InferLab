@@ -10,9 +10,10 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 from threading import Event, RLock
+from typing import Literal
 
 import psutil
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .bench import check_model
 from .capabilities import inspect_bench_capabilities
@@ -31,6 +32,15 @@ class Workload(BaseModel):
     repeats: int = Field(default=3, ge=1, le=20)
     timeout: int = Field(default=180, ge=1, le=3600)
     min_decode: float | None = Field(default=None, gt=0)
+    batch: int = Field(default=512, ge=1, le=8192)
+    ubatch: int | None = Field(default=None, ge=1, le=8192)
+    kv_cache: Literal["f16", "q8_0", "q4_0"] = "f16"
+
+    @model_validator(mode="after")
+    def check_ubatch(self):
+        if self.ubatch is not None and self.ubatch > self.batch:
+            raise ValueError("微批大小不能超过 Batch 大小")
+        return self
 
 
 class FitRequest(Workload):
@@ -268,11 +278,20 @@ def compare_fit_reports(base: dict, target: dict) -> dict:
 
     def workload(report):
         cfg = report.get("config") or {}
-        return {k: cfg.get(k) for k in ("prompt", "generation", "threads", "repeats", "device")}
+        return {
+            "prompt": cfg.get("prompt"),
+            "generation": cfg.get("generation"),
+            "threads": cfg.get("threads"),
+            "repeats": cfg.get("repeats"),
+            "device": cfg.get("device"),
+            "batch": cfg.get("batch", 512),
+            "ubatch": cfg.get("ubatch"),
+            "kv_cache": cfg.get("kv_cache", "f16"),
+        }
 
     b_index, t_index = rows_by_key(base), rows_by_key(target)
     bw, tw = workload(base), workload(target)
-    match = {k: bw.get(k) == tw.get(k) for k in ("prompt", "generation", "repeats")}
+    match = {k: bw.get(k) == tw.get(k) for k in ("prompt", "generation", "repeats", "batch", "ubatch", "kv_cache")}
     rows = []
     for key, b in b_index.items():
         t = t_index.get(key)

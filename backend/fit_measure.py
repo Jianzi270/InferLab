@@ -118,8 +118,13 @@ def _read_result(folder, run, model, config, flags, expected):
     if not isinstance(rows, list) or len(rows) != len(expected):
         raise ValueError("未返回所需的测试结果")
     gpu = config["device"] != "cpu"
+    batch = config.get("batch", BATCH)
+    ubatch = config.get("ubatch")
+    kv_cache = config.get("kv_cache", "f16")
     required = dict(n_threads=config["threads"], n_gpu_layers=ALL_LAYERS if gpu else 0,
-                    n_batch=BATCH)
+                    n_batch=batch)
+    if ubatch is not None:
+        required["n_ubatch"] = ubatch
     if flags.get("device"):
         required["devices"] = config["device"] if gpu else "none"
     rates, backend = {}, None
@@ -129,8 +134,14 @@ def _read_result(folder, run, model, config, flags, expected):
         for k, v in required.items():
             if type(row.get(k)) is not type(v) or row[k] != v:
                 raise ValueError(f"后端参数 {k} 与请求不符")
-        if any(row.get(k, "f16") != "f16" for k in ("type_k", "type_v")):
-            raise ValueError("后端没有使用预期的 F16 缓存")
+        if kv_cache == "f16":
+            if any(row.get(k, "f16") != "f16" for k in ("type_k", "type_v")):
+                raise ValueError("后端没有使用预期的 F16 缓存")
+        else:
+            if any(row.get(k) != kv_cache for k in ("type_k", "type_v")):
+                raise ValueError(f"后端没有使用预期的 {kv_cache.upper()} KV 缓存")
+            if row.get("flash_attn") not in (1, "on"):
+                raise ValueError("量化 V 缓存未启用 Flash Attention")
         if gpu and row.get("backends") == "CPU":
             raise ValueError("请求 GPU 卸载，但后端返回了纯 CPU 结果")
         key = (row.get("n_prompt"), row.get("n_gen"))
@@ -180,9 +191,23 @@ def measure_model(folder: Path, bench: Path, model: Path, config: dict, flags: d
             raise ValueError("当前 llama-bench 缺少 GPU 层数、批大小或 JSON 输出选项")
         if gpu and not flags.get("device"):
             raise ValueError("当前后端不支持指定 GPU 设备")
+        batch = config.get("batch", BATCH)
+        ubatch = config.get("ubatch")
+        kv_cache = config.get("kv_cache", "f16")
+        if ubatch is not None:
+            if ubatch > batch:
+                raise ValueError("微批大小不能超过 Batch 大小")
+            if not flags.get("ubatch"):
+                raise ValueError("当前后端不支持设置微批大小 (-ub)")
+        if kv_cache != "f16" and not all(flags.get(k) for k in ("cache_type_k", "cache_type_v", "flash_attn")):
+            raise ValueError("量化 KV 缓存需要后端支持 -ctk / -ctv / -fa")
         (folder / "raw").mkdir(exist_ok=True)
         base = [str(bench), "-m", str(model), "-t", str(config["threads"]),
-                "-ngl", str(ALL_LAYERS if gpu else 0), "-b", str(BATCH), "-r", "1", "-o", "json"]
+                "-ngl", str(ALL_LAYERS if gpu else 0), "-b", str(batch), "-r", "1", "-o", "json"]
+        if ubatch is not None:
+            base += ["-ub", str(ubatch)]
+        if kv_cache != "f16":
+            base += ["-ctk", kv_cache, "-ctv", kv_cache, "-fa", "on"]
         if flags.get("device"):
             base += ["-dev", config["device"] if gpu else "none"]
         if gpu and flags.get("verbose"):

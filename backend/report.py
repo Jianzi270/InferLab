@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-from .bench import PHASES, parse_sample
+from .bench import PHASES, CpuWorkload, parse_sample
 
 
 def write_csv(path, fields, rows):
@@ -21,6 +21,7 @@ def rebuild(folder: Path) -> list[dict]:
     manifest = json.loads((folder / "experiment.json").read_text(encoding="utf-8"))
     if manifest.get("experiment") != "E001" or manifest.get("schema") != 1:
         raise ValueError("无法识别的 E001 记录版本")
+    workload = CpuWorkload(**manifest.get("workload", {}))
     samples = []
     groups = {}
     for run in manifest["runs"]:
@@ -29,7 +30,7 @@ def rebuild(folder: Path) -> list[dict]:
         if run["exit_code"] != 0:
             raise ValueError(f"{run['id']} 的状态与退出码不一致")
         threads = run["threads"]
-        rates, info = parse_sample((folder / run["stdout"]).read_bytes(), threads)
+        rates, info = parse_sample((folder / run["stdout"]).read_bytes(), threads, workload)
         if info != manifest["backend"]:
             raise ValueError(f"{run['id']} 的后端或模型信息不匹配")
         for phase in PHASES.values():
