@@ -1,29 +1,66 @@
-# Local models and experiment data
+# Local models, downloads and experiment output
+/models/
 *.gguf
 *.gguf.part
 *.gguf.lock
+*.safetensors
 /results/
-/.tools/
-/core/bin/
+/logs/
+*.log
+/*-report.html
+/InferLab-*.html
+/*-bench.json
+/*-results.tar.gz
 *.sqlite
 *.sqlite3
 *.sqlite*-wal
 *.sqlite*-shm
+*.sqlite*-journal
+
+# Downloaded tools and compiled probes
+/.tools/
+/core/bin/
+/core/build/
+*.obj
+*.o
+*.pdb
+*.ptx
+*.cubin
 
 # Python
 .venv/
+venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
 
 # Frontend
 node_modules/
 dist/
+.vite/
+*.tsbuildinfo
+/frontend/coverage/
 
-# Local settings
+# Local settings and credentials
 .env
 .env.*
 !.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Editors and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
 Thumbs.db
 .DS_Store
